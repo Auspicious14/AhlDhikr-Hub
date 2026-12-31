@@ -196,10 +196,6 @@ Retrieve a saved answer by slug.
 
 Get recent questions.
 
-### POST `/api/build-index`
-
-Trigger index rebuild (background process).
-
 ## 🎯 Embedding Providers
 
 ### Local Embeddings (Recommended)

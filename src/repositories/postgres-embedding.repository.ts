@@ -176,6 +176,33 @@ export class PostgresEmbeddingRepository {
     return perShard.flat().sort((a, b) => a.id - b.id);
   }
 
+  /** Nearest passages by cosine distance, searched inside each database. */
+  async searchNearest(embedding: number[], k: number): Promise<Metadata[]> {
+    const vector = JSON.stringify(embedding);
+
+    const perShard = await Promise.all(
+      this.shardManager.getSearchShardIds().map(async (shardId) => {
+        const result = await this.shardManager.runOnShard(
+          shardId,
+          `SELECT d.metadata, n.distance
+             FROM (SELECT id, embedding <=> $1::halfvec(1024) AS distance
+                     FROM document_vectors
+                    ORDER BY distance
+                    LIMIT $2) n
+             JOIN document_embeddings d USING (id)`,
+          [vector, k]
+        );
+        return result.rows as { metadata: Metadata; distance: number }[];
+      })
+    );
+
+    return perShard
+      .flat()
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, k)
+      .map((row) => row.metadata);
+  }
+
   async getMaxId(): Promise<number> {
     let maxId = 0;
     const activeShardIds: ShardId[] = [1, 2];
