@@ -154,37 +154,26 @@ export class PostgresEmbeddingRepository {
   }
 
   async loadAllEmbeddings(): Promise<EmbeddingRow[]> {
-    const all: EmbeddingRow[] = [];
+    // A failure on any shard fails the whole load, so that answers are never
+    // drawn from only part of the sources.
+    const perShard = await Promise.all(
+      this.shardManager.getSearchShardIds().map(async (shardId) => {
+        // real[] is half the size of double precision[] on the wire, and the
+        // HNSW index stores 32-bit floats anyway.
+        const result = await this.shardManager.runOnShard(
+          shardId,
+          "SELECT id, embedding::real[] AS embedding, metadata FROM document_embeddings"
+        );
+        return result.rows.map((row) => ({
+          // pg returns BIGINT columns as strings
+          id: Number(row.id),
+          embedding: row.embedding,
+          metadata: row.metadata,
+        }));
+      })
+    );
 
-    // Only load from shards 1 and 2 (where we write now)
-    // Shard 0 is full and failed schema init, so it has no document_embeddings table
-    const activeShardIds: ShardId[] = [1, 2];
-    let lastError: unknown;
-
-    for (const shardId of activeShardIds) {
-      try {
-        const result = await this.shardManager.runOnShard(shardId, "SELECT id, embedding, metadata FROM document_embeddings ORDER BY id ASC");
-        for (const row of result.rows) {
-          all.push({
-            // pg returns BIGINT columns as strings
-            id: Number(row.id),
-            embedding: row.embedding,
-            metadata: row.metadata,
-          });
-        }
-      } catch (error) {
-        lastError = error;
-        console.warn(`Failed to load embeddings from shard ${shardId}:`, error);
-      }
-    }
-
-    // An unreachable database must not look like an empty index
-    if (all.length === 0 && lastError) {
-      throw lastError;
-    }
-
-    all.sort((a, b) => a.id - b.id);
-    return all;
+    return perShard.flat().sort((a, b) => a.id - b.id);
   }
 
   async getMaxId(): Promise<number> {
