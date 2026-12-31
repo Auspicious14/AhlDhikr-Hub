@@ -4,8 +4,8 @@ import jwt from "jsonwebtoken";
 import { OAuth2Client } from "google-auth-library";
 import { getPrismaClient } from "../services/prisma.service";
 import { User as PrismaUser } from "@prisma/client";
+import { getJwtSecret } from "../config/jwt";
 
-const JWT_SECRET = process.env.JWT_SECRET || "your-secret-key-change-it";
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
 const client = new OAuth2Client(GOOGLE_CLIENT_ID);
 
@@ -51,14 +51,14 @@ export class AuthController {
 
       const token = jwt.sign(
         { userId: user.id.toString(), email: user.email },
-        JWT_SECRET,
+        getJwtSecret(),
         { expiresIn: "7d" }
       );
 
       res.status(201).json({
         success: true,
         token,
-        user: { id: user.id, email: user.email, name: user.name },
+        user: { id: user.id.toString(), email: user.email, name: user.name },
       });
     } catch (error) {
       console.error("Register error:", error);
@@ -106,14 +106,14 @@ export class AuthController {
 
       const token = jwt.sign(
         { userId: user.id.toString(), email: user.email },
-        JWT_SECRET,
+        getJwtSecret(),
         { expiresIn: "7d" }
       );
 
       res.status(200).json({
         success: true,
         token,
-        user: { id: user.id, email: user.email, name: user.name },
+        user: { id: user.id.toString(), email: user.email, name: user.name },
       });
     } catch (error) {
       console.error("Login error:", error);
@@ -183,14 +183,14 @@ export class AuthController {
 
       const jwtToken = jwt.sign(
         { userId: user.id.toString(), email: user.email },
-        JWT_SECRET,
+        getJwtSecret(),
         { expiresIn: "7d" }
       );
 
       res.status(200).json({
         success: true,
         token: jwtToken,
-        user: { id: user.id, email: user.email, name: user.name },
+        user: { id: user.id.toString(), email: user.email, name: user.name },
       });
     } catch (error) {
       console.error("Google login error:", error);
@@ -226,7 +226,7 @@ export class AuthController {
       res.json({
         success: true,
         user: {
-          id: user.id,
+          id: user.id.toString(),
           email: user.email,
           name: user.name,
           googleId: user.googleId,

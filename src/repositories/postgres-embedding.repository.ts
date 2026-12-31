@@ -159,20 +159,28 @@ export class PostgresEmbeddingRepository {
     // Only load from shards 1 and 2 (where we write now)
     // Shard 0 is full and failed schema init, so it has no document_embeddings table
     const activeShardIds: ShardId[] = [1, 2];
-    
+    let lastError: unknown;
+
     for (const shardId of activeShardIds) {
       try {
         const result = await this.shardManager.runOnShard(shardId, "SELECT id, embedding, metadata FROM document_embeddings ORDER BY id ASC");
         for (const row of result.rows) {
           all.push({
-            id: row.id,
+            // pg returns BIGINT columns as strings
+            id: Number(row.id),
             embedding: row.embedding,
             metadata: row.metadata,
           });
         }
       } catch (error) {
+        lastError = error;
         console.warn(`Failed to load embeddings from shard ${shardId}:`, error);
       }
+    }
+
+    // An unreachable database must not look like an empty index
+    if (all.length === 0 && lastError) {
+      throw lastError;
     }
 
     all.sort((a, b) => a.id - b.id);
