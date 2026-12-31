@@ -10,6 +10,7 @@
     "postinstall": "prisma generate",
     "serve": "node dist/index.js",
     "build-index": "ts-node src/services/vector.service.ts build",
+    "compare-search": "ts-node src/scripts/compare-search.ts",
     "monitor-shards": "ts-node src/scripts/monitor_shards.ts",
     "add-tafsir": "ts-node src/scripts/add-tafsir-to-index.ts",
     "cli": "ts-node src/cli.ts"

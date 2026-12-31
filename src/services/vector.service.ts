@@ -7,6 +7,9 @@ import { Metadata } from "../models/types";
 let isIndexLoaded = false;
 let metadata: Metadata[] = [];
 
+const searchesInDatabase = (): boolean =>
+  process.env.SEARCH_IN_DATABASE === "true";
+
 const normalizeVector = (v: number[]): number[] => {
   const magnitude = Math.sqrt(v.reduce((acc, val) => acc + val * val, 0));
   if (magnitude === 0) return v;
@@ -318,6 +321,14 @@ export class VectorService {
   }
 
   async loadIndex(): Promise<void> {
+    if (searchesInDatabase()) {
+      return;
+    }
+
+    await this.loadIndexIntoMemory();
+  }
+
+  async loadIndexIntoMemory(): Promise<void> {
     if (isIndexLoaded) {
       console.log("Index is already loaded in memory.");
       return;
@@ -350,6 +361,20 @@ export class VectorService {
   }
 
   async search(query: string, k: number = 5): Promise<Metadata[]> {
+    if (searchesInDatabase()) {
+      const embedding = await this.embeddingService.embedQuery(query);
+      return new PostgresEmbeddingRepository().searchNearest(embedding, k);
+    }
+
+    if (!isIndexLoaded) {
+      throw new Error("Index is not loaded.");
+    }
+
+    const embedding = await this.embeddingService.embedQuery(query);
+    return this.searchInMemory(embedding, k);
+  }
+
+  searchInMemory(queryEmbedding: number[], k: number): Metadata[] {
     if (!isIndexLoaded) {
       throw new Error("Index is not loaded.");
     }
@@ -358,7 +383,6 @@ export class VectorService {
       return [];
     }
 
-    const queryEmbedding = await this.embeddingService.embedQuery(query);
     const normalizedQueryEmbedding = normalizeVector(queryEmbedding);
     const neighborIds = this.vectorRepository.search(
       normalizedQueryEmbedding,

@@ -41,7 +41,7 @@ const qaService = new QaService(
   categoryService,
   favoriteRepository
 );
-const qaController = new QaController(qaService, vectorService);
+const qaController = new QaController(qaService);
 
 const router = Router();
 
@@ -78,6 +78,5 @@ router.get("/user/favorites", authenticateToken, (req, res) =>
 router.get("/user/favorites/:slug", authenticateToken, (req, res) =>
   qaController.isFavorite(req, res)
 );
-router.post("/build-index", (req, res) => qaController.buildIndex(req, res));
 
 export default router;

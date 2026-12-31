@@ -1,15 +1,12 @@
 import { Request, Response } from "express";
 import { QaService } from "../services/qa.service";
-import { VectorService } from "../services/vector.service";
 import { AuthRequest } from "../middleware/auth.middleware";
 
 export class QaController {
   private qaService: QaService;
-  private vectorService: VectorService;
 
-  constructor(qaService: QaService, vectorService: VectorService) {
+  constructor(qaService: QaService) {
     this.qaService = qaService;
-    this.vectorService = vectorService;
   }
 
   async ask(req: Request, res: Response): Promise<void> {
@@ -211,23 +208,6 @@ export class QaController {
       console.error("Error checking if answer is favorite:", error);
       res.status(500).json({
         error: "An internal error occurred while checking favorite status.",
-      });
-    }
-  }
-
-  async buildIndex(req: Request, res: Response): Promise<void> {
-    try {
-      console.log("API call to build index received.");
-      // No need to await here if we want to send a response immediately.
-      // The building process will run in the background.
-      this.vectorService.buildIndex();
-      res
-        .status(202)
-        .json({ message: "Index building process has been initiated." });
-    } catch (error) {
-      console.error("Error initiating index build:", error);
-      res.status(500).json({
-        error: "An internal error occurred while initiating the index build.",
       });
     }
   }
