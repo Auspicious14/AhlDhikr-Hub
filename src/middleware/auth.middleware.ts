@@ -1,7 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
-
-const JWT_SECRET = process.env.JWT_SECRET || "your-secret-key-change-it";
+import { getJwtSecret } from "../config/jwt";
 
 export interface AuthRequest extends Request {
   user?: {
@@ -22,7 +21,15 @@ export const authenticateToken = (
     return res.status(401).json({ message: "Access token required" });
   }
 
-  jwt.verify(token, JWT_SECRET, (err, user) => {
+  let secret: string;
+  try {
+    secret = getJwtSecret();
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ message: "Auth is not configured" });
+  }
+
+  jwt.verify(token, secret, (err, user) => {
     if (err) {
       return res.status(403).json({ message: "Invalid or expired token" });
     }

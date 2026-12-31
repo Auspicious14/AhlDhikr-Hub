@@ -7,6 +7,7 @@
     "dev": "nodemon src/index.ts",
     "start": "ts-node src/index.ts",
     "build": "tsc",
+    "postinstall": "prisma generate",
     "serve": "node dist/index.js",
     "build-index": "ts-node src/services/vector.service.ts build",
     "monitor-shards": "ts-node src/scripts/monitor_shards.ts",

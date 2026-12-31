@@ -1,4 +1,8 @@
-import { Router } from "express";
+import { Router, RequestHandler } from "express";
+import {
+  loadVectorIndex,
+  registerVectorService,
+} from "../services/index-loader";
 import { QaController } from "../controllers/qa.controller";
 import { QaService } from "../services/qa.service";
 import { VectorService } from "../services/vector.service";
@@ -27,6 +31,8 @@ const vectorService = new VectorService(
   vectorRepository,
   embeddingService
 );
+registerVectorService(vectorService);
+
 const categoryService = new CategoryService(categoryRepository);
 const qaService = new QaService(
   geminiService,
@@ -39,8 +45,20 @@ const qaController = new QaController(qaService, vectorService);
 
 const router = Router();
 
-router.post("/ask", (req, res) => qaController.ask(req, res));
-router.post("/ask-stream", (req, res) => qaController.askStream(req, res));
+const requireIndex: RequestHandler = async (req, res, next) => {
+  try {
+    await loadVectorIndex();
+    next();
+  } catch {
+    res.status(503).json({
+      error: "Service Unavailable",
+      message: "Search is temporarily unavailable. Please try again shortly.",
+    });
+  }
+};
+
+router.post("/ask", requireIndex, (req, res) => qaController.ask(req, res));
+router.post("/ask-stream", requireIndex, (req, res) => qaController.askStream(req, res));
 router.get("/ask/:slug", (req, res) => qaController.getAnswer(req, res));
 router.get("/recent-questions", (req, res) =>
   qaController.getRecentQuestions(req, res)
@@ -61,7 +79,5 @@ router.get("/user/favorites/:slug", authenticateToken, (req, res) =>
   qaController.isFavorite(req, res)
 );
 router.post("/build-index", (req, res) => qaController.buildIndex(req, res));
-
-export const getVectorService = () => vectorService;
 
 export default router;
