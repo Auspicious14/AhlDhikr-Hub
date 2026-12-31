@@ -1,10 +1,10 @@
 import { VectorService } from "./vector.service";
 
-type IndexStatus = "initializing" | "ready" | "error";
+type IndexStatus = "idle" | "loading" | "ready" | "error";
 
 let service: VectorService | null = null;
 let loading: Promise<void> | null = null;
-let status: IndexStatus = "initializing";
+let status: IndexStatus = "idle";
 let lastError: string | undefined;
 
 export const registerVectorService = (vectorService: VectorService): void => {
@@ -14,6 +14,7 @@ export const registerVectorService = (vectorService: VectorService): void => {
 /** Loads the index once. A failed load is retried on the next call. */
 export const loadVectorIndex = (): Promise<void> => {
   if (!loading) {
+    status = "loading";
     loading = (async () => {
       try {
         if (!service) {

@@ -92,6 +92,12 @@ class PostgresShardManager {
         connectionTimeoutMillis: 30_000,
       });
 
+      // The pool drops a broken idle client and opens a new one on demand.
+      // Without a listener, that event would crash the process.
+      pool.on("error", (error) => {
+        console.warn(`Shard ${config.id} idle connection error: ${error.message}`);
+      });
+
       this.shards.set(config.id, {
         config,
         pool,
@@ -124,13 +130,16 @@ class PostgresShardManager {
     }
   }
 
-  getShardForDocument(docId: number): ShardId {
+  /** Shard 0 is full and holds no embeddings, so search uses the others. */
+  getSearchShardIds(): ShardId[] {
     this.ensureInitialized();
-    // Exclude Shard 0 (Primary) because it is full (over 512MB limit)
-    // Only use Secondary shards (1 and 2)
-    const availableShardIds = Array.from(this.shards.keys())
+    return Array.from(this.shards.keys())
       .filter((id) => id !== 0)
       .sort();
+  }
+
+  getShardForDocument(docId: number): ShardId {
+    const availableShardIds = this.getSearchShardIds();
 
     if (availableShardIds.length === 0) {
       throw new Error("No active shards configured (Shard 0 excluded).");
@@ -182,20 +191,6 @@ class PostgresShardManager {
       shard.metrics.totalQueryTimeMs += elapsed;
       shard.metrics.lastQueryAt = new Date();
       shard.metrics.lastError = error?.message || String(error);
-
-      const message = error?.message || "";
-      const isConnectionError =
-        message.includes("ECONNREFUSED") ||
-        message.includes("ENOTFOUND") ||
-        message.includes("terminating connection") ||
-        message.includes("Connection terminated unexpectedly");
-
-      if (isConnectionError) {
-        shard.active = false;
-        console.error(
-          `Shard ${shardId} marked inactive due to connection error: ${message}`
-        );
-      }
 
       throw error;
     } finally {

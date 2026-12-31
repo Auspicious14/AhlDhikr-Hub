@@ -42,13 +42,16 @@ app.use(
 );
 app.use(express.json());
 
-// Warm the vector index in the background. Only the routes that search it wait
-// for it, so sign-in and saved answers keep working if it fails to load.
-loadVectorIndex().catch(() => {});
+// Loading the index downloads the whole corpus. A serverless function is frozen
+// once it has responded, which breaks a background load, so on Vercel only the
+// search routes load it, inside their own request.
+if (!process.env.VERCEL) {
+  loadVectorIndex().catch(() => {});
+}
 
 const sendStatus = (res: express.Response) => {
   const { status, error } = getIndexStatus();
-  res.status(status === "ready" ? 200 : 503).json({
+  res.status(status === "error" ? 503 : 200).json({
     status,
     error,
     uptime: process.uptime(),
