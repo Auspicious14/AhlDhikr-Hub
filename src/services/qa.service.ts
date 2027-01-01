@@ -7,6 +7,7 @@ import { IAnswer, ISource } from "../models/answer";
 import slugify from "slugify";
 import { Metadata } from "../models/types";
 import { CitationTracker, buildAnswerPrompt, describeSource } from "./answer-prompt";
+import { QuoteChecker } from "./quote-check";
 
 const SOURCE_TYPES: Record<Metadata["type"], ISource["type"]> = {
   quran: "Qur'an",
@@ -65,7 +66,7 @@ export class QaService {
       citation: describeSource(c),
       type: SOURCE_TYPES[c.type],
       text: c.text, // Include the actual verse/hadith/tafsir text
-      url: "#", // Placeholder
+      url: c.url || "#",
       arabic: c.hadithArabic || c.arabic || "",
       transliteration: c.transliteration || "",
       audioUrl: "#", // Placeholder
@@ -98,10 +99,12 @@ export class QaService {
 
     console.log("Generating answer with Gemini...");
     const tracker = new CitationTracker(context.length);
+    const quotes = new QuoteChecker(context.map((c) => c.text), question);
+    const written = await this.geminiService.generateAnswer(
+      buildAnswerPrompt(question, context)
+    );
     const answerHtml =
-      tracker.push(
-        await this.geminiService.generateAnswer(buildAnswerPrompt(question, context))
-      ) + tracker.end();
+      tracker.push(quotes.push(written) + quotes.end()) + tracker.end();
     const cited = tracker.cited.map((i) => context[i]);
     console.log("Successfully generated answer.");
 
@@ -168,27 +171,31 @@ export class QaService {
 
       // Step 4: Stream answer chunks
       const tracker = new CitationTracker(context.length);
+      const quotes = new QuoteChecker(context.map((c) => c.text), question);
       let sources: ISource[] = [];
       let fullAnswer = "";
+
+      const release = (text: string): { type: "sources" | "answer-chunk"; data: any }[] => {
+        const events: { type: "sources" | "answer-chunk"; data: any }[] = [];
+        if (tracker.cited.length > sources.length) {
+          sources = this._format_sources(tracker.cited.map((i) => context[i]));
+          events.push({ type: "sources", data: { sources, count: sources.length } });
+        }
+        if (text) {
+          fullAnswer += text;
+          events.push({ type: "answer-chunk", data: { chunk: text } });
+        }
+        return events;
+      };
 
       for await (const chunk of this.geminiService.generateAnswerStream(
         buildAnswerPrompt(question, context)
       )) {
-        const text = tracker.push(chunk);
-        if (tracker.cited.length > sources.length) {
-          sources = this._format_sources(tracker.cited.map((i) => context[i]));
-          yield { type: "sources", data: { sources, count: sources.length } };
-        }
-        if (text) {
-          fullAnswer += text;
-          yield { type: "answer-chunk", data: { chunk: text } };
-        }
+        yield* release(tracker.push(quotes.push(chunk)));
       }
-
-      const rest = tracker.end();
-      if (rest) {
-        fullAnswer += rest;
-        yield { type: "answer-chunk", data: { chunk: rest } };
+      yield* release(tracker.push(quotes.end()) + tracker.end());
+      if (quotes.removed > 0) {
+        console.warn(`Removed ${quotes.removed} quotations not found in the sources.`);
       }
 
       // Step 5: Save to database

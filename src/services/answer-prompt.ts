@@ -25,10 +25,11 @@ export function buildAnswerPrompt(question: string, context: Metadata[]): string
 }
 
 /**
- * The stored hadith numbers are positions in the imported file, not the
+ * In the old tables, the stored hadith numbers are positions in the imported file, not the
  * numbers people look hadiths up by, so the chapter is shown instead.
  */
 export function describeSource(passage: Metadata): string {
+  if (passage.citation) return passage.citation;
   if (passage.type !== "hadith") return passage.source;
   const collection = passage.collection || passage.book;
   if (!collection) return passage.source;

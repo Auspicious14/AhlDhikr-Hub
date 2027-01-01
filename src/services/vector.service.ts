@@ -2,6 +2,7 @@ import { DataRepository } from "../repositories/data.repository";
 import { VectorRepository } from "../repositories/vector.repository";
 import { PostgresEmbeddingRepository } from "../repositories/postgres-embedding.repository";
 import { EmbeddingService } from "./embedding.service";
+import { LibrarySearchService } from "./library-search.service";
 import { Metadata } from "../models/types";
 
 let isIndexLoaded = false;
@@ -11,6 +12,9 @@ const searchesInDatabase = (): boolean =>
   process.env.SEARCH_IN_DATABASE === "true" ||
   // The vectors loaded into memory do not match Cloudflare's questions.
   process.env.EMBEDDING_PROVIDER?.toLowerCase() === "cloudflare";
+
+/** Set to "true" once library_passages is loaded (npm run build-library). */
+const usesLibrary = (): boolean => process.env.LIBRARY_SEARCH === "true";
 
 const normalizeVector = (v: number[]): number[] => {
   const magnitude = Math.sqrt(v.reduce((acc, val) => acc + val * val, 0));
@@ -323,7 +327,7 @@ export class VectorService {
   }
 
   async loadIndex(): Promise<void> {
-    if (searchesInDatabase()) {
+    if (usesLibrary() || searchesInDatabase()) {
       return;
     }
 
@@ -363,6 +367,10 @@ export class VectorService {
   }
 
   async search(query: string, k: number = 5): Promise<Metadata[]> {
+    if (usesLibrary()) {
+      return new LibrarySearchService().search(query, k);
+    }
+
     if (searchesInDatabase()) {
       const embedding = await this.embeddingService.embedQuery(query);
       return new PostgresEmbeddingRepository().searchNearest(embedding, k);
