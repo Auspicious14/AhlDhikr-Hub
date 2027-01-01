@@ -1,6 +1,6 @@
 export interface ISource {
   citation: string;
-  type: "Hadith" | "Qur'an" | "Tafsir";
+  type: "Hadith" | "Qur'an" | "Tafsir" | "Dua" | "Seerah";
   text: string;
   url?: string;
   arabic?: string;
