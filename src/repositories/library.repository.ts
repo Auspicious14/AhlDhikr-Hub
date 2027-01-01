@@ -8,6 +8,13 @@ const COLUMNS = `id, type, citation, text, arabic, url, search_text AS "searchTe
 /** Words in more than this share of passages, such as "said", say little about a question. */
 const COMMON_WORD_SHARE = 0.1;
 
+/**
+ * Explained hadiths from HadeethEnc.com are loaded before they are tested, so
+ * they stay out of results until HADEETHENC_SEARCH is "true".
+ */
+const isSearched = (): string =>
+  process.env.HADEETHENC_SEARCH === "true" ? "true" : "id NOT LIKE 'hadeethenc-%'";
+
 /** The rebuilt library. It sits beside the old tables and never touches them. */
 export class LibraryRepository {
   private shards = getPostgresShardManager();
@@ -136,13 +143,13 @@ export class LibraryRepository {
        SELECT e.list::int, m.id, m.score
          FROM unnest($1::text[]) WITH ORDINALITY AS e(embedding, list),
               LATERAL (SELECT id, -(embedding <=> e.embedding::halfvec(1024)) AS score
-                         FROM ${LIBRARY_TABLE}
+                         FROM ${LIBRARY_TABLE} WHERE ${isSearched()}
                         ORDER BY embedding <=> e.embedding::halfvec(1024) LIMIT $3) m
        UNION ALL
        SELECT (cardinality($1::text[]) + wanted.list)::int, w.id, w.score
          FROM wanted,
               LATERAL (SELECT id, ts_rank_cd(keywords, wanted.query, 1) AS score
-                         FROM ${LIBRARY_TABLE} WHERE keywords @@ wanted.query
+                         FROM ${LIBRARY_TABLE} WHERE keywords @@ wanted.query AND ${isSearched()}
                         ORDER BY score DESC LIMIT $3) w`,
       [embeddings.map((e) => JSON.stringify(e)), texts, limit]
     );
