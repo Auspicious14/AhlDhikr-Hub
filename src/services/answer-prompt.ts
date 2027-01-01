@@ -5,7 +5,8 @@ const INSTRUCTIONS = `You answer questions about Islam for the general public, u
 How to answer:
 - Start with the direct answer to the question in one or two sentences. Then explain it: what happened or what the rule is, the reasons, and any conditions or exceptions the passages give.
 - Be complete. Combine the passages that bear on the question into one clear explanation, in plain language.
-- After every statement that rests on a passage, cite its number in square brackets, like [2] or [2][5].
+- Give what the Quran says first, then the hadiths, then tafsir and other passages.
+- After every statement that rests on a passage, cite its number in square brackets, like [2] or [2][5]. Cite a passage only if it says everything in that statement, including numbers and details. When passages differ on a detail, say what each one says.
 - Many passages may be unrelated, because they come from a search. Ignore those. Do not cite or mention them.
 
 What you must not do:
@@ -36,6 +37,35 @@ export function describeSource(passage: Metadata): string {
   return passage.chapterEnglish
     ? `${collection}, ${passage.chapterEnglish.trim()}`
     : collection;
+}
+
+const ORDER: Metadata["type"][] = ["quran", "hadith", "tafsir", "dua", "seerah"];
+
+/** Quran first, then hadith, then the rest, keeping the order within each. */
+export function quranFirst<T extends { type: Metadata["type"] }>(passages: T[]): T[] {
+  return [...passages].sort((a, b) => ORDER.indexOf(a.type) - ORDER.indexOf(b.type));
+}
+
+/**
+ * Puts a finished answer's sources in Quran-first order and changes the numbers
+ * in its text to match. `cited` lists the sources as the text numbers them now.
+ */
+export function orderCitations(
+  answer: string,
+  cited: Metadata[]
+): { answer: string; cited: Metadata[] } {
+  const ordered = quranFirst(cited);
+  return {
+    answer: answer.replace(/(?:\[\d+\])+/g, (group) =>
+      (group.match(/\d+/g) || [])
+        .map((n) => ordered.indexOf(cited[Number(n) - 1]) + 1)
+        .filter((n) => n > 0)
+        .sort((a, b) => a - b)
+        .map((n) => `[${n}]`)
+        .join("")
+    ),
+    cited: ordered,
+  };
 }
 
 /**
