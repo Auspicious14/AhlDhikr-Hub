@@ -21,7 +21,8 @@ export class GeminiService {
     this.embeddingModel = genAI.getGenerativeModel({ model: "embedding-001" });
 
     this.generativeModel = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash-lite",
+      // Google offers the 2.5 models only to keys that used them before.
+      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
     });
   }
 
