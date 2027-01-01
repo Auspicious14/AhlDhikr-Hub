@@ -9,6 +9,8 @@ const MAX_TAFSIR_PER_SECTION = 2;
 const SECTIONS_TO_EXPAND = 2;
 
 const REWRITE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const REWRITE_RETRY_MS = 2000;
+const REWRITE_TIMEOUT_MS = 5000;
 const RERANK_MODEL = "@cf/baai/bge-reranker-base";
 
 const REWRITE_INSTRUCTIONS =
@@ -58,14 +60,26 @@ export class LibrarySearchService {
   /** Search still works with the question alone if this fails. */
   async rewrite(question: string): Promise<string[]> {
     try {
-      const result = await this.cloudflare.run<{ response: unknown }>(REWRITE_MODEL, {
-        max_tokens: 200,
-        temperature: 0,
-        messages: [
-          { role: "system", content: REWRITE_INSTRUCTIONS },
-          { role: "user", content: question.slice(0, 1000) },
-        ],
-      });
+      const ask = () =>
+        this.cloudflare.run<{ response: unknown }>(
+          REWRITE_MODEL,
+          {
+            max_tokens: 200,
+            temperature: 0,
+            messages: [
+              { role: "system", content: REWRITE_INSTRUCTIONS },
+              { role: "user", content: question.slice(0, 1000) },
+            ],
+          },
+          REWRITE_TIMEOUT_MS
+        );
+      // One request in five takes many times longer, so a second one then races it.
+      const first = ask();
+      const quick = await Promise.race([
+        first.catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), REWRITE_RETRY_MS)),
+      ]);
+      const result = quick || (await Promise.any([first, ask()]));
       return String(result.response)
         .split("\n")
         .map((line) => line.replace(/^[\s\d.*-]+/, "").trim())
