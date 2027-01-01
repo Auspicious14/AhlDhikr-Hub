@@ -79,7 +79,11 @@ export class LibrarySearchService {
         first.catch(() => null),
         new Promise<null>((resolve) => setTimeout(() => resolve(null), REWRITE_RETRY_MS)),
       ]);
-      const result = quick || (await Promise.any([first, ask()]));
+      let result = quick;
+      if (!result) {
+        const second = ask();
+        result = await Promise.race([first.catch(() => second), second.catch(() => first)]);
+      }
       return String(result.response)
         .split("\n")
         .map((line) => line.replace(/^[\s\d.*-]+/, "").trim())
