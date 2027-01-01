@@ -5,6 +5,9 @@ export const LIBRARY_TABLE = "library_passages";
 
 const COLUMNS = `id, type, citation, text, arabic, url, search_text AS "searchText", verses`;
 
+/** Words in more than this share of passages, such as "said", say little about a question. */
+const COMMON_WORD_SHARE = 0.1;
+
 /** The rebuilt library. It sits beside the old tables and never touches them. */
 export class LibraryRepository {
   private shards = getPostgresShardManager();
@@ -48,6 +51,12 @@ export class LibraryRepository {
       `CREATE INDEX IF NOT EXISTS idx_${LIBRARY_TABLE}_keywords
          ON ${LIBRARY_TABLE} USING gin (keywords)`
     );
+    await this.onEveryShard(
+      `CREATE INDEX IF NOT EXISTS idx_${LIBRARY_TABLE}_verses
+         ON ${LIBRARY_TABLE} USING gin (verses)`
+    );
+    // The word search reads which words are common from these statistics.
+    await this.onEveryShard(`ANALYZE ${LIBRARY_TABLE}`);
   }
 
   /** What is stored, so that a second run only loads what is new or changed. */
@@ -105,26 +114,55 @@ export class LibraryRepository {
     return rows.map((row) => Number(row.size));
   }
 
-  async byMeaning(embedding: number[], limit: number): Promise<Passage[]> {
-    const rows = await this.onEveryShard<Passage & { distance: number }>(
-      `SELECT ${COLUMNS}, embedding <=> $1::halfvec(1024) AS distance
-         FROM ${LIBRARY_TABLE} ORDER BY distance LIMIT $2`,
-      [JSON.stringify(embedding), limit]
+  /**
+   * The ids of the best passages for each embedding, by meaning, and for each
+   * text, by words. Everything goes in one query because a small database is
+   * slow at opening connections and at sending whole passages.
+   */
+  async search(embeddings: number[][], texts: string[], limit: number): Promise<string[][]> {
+    const rows = await this.onEveryShard<{ list: number; id: string; score: number }>(
+      `WITH common AS MATERIALIZED (
+         SELECT word FROM pg_stats,
+                unnest(most_common_elems::text::text[], most_common_elem_freqs) AS w(word, share)
+          WHERE schemaname = current_schema() AND tablename = '${LIBRARY_TABLE}'
+            AND attname = 'keywords' AND share > ${COMMON_WORD_SHARE}
+       ), wanted AS MATERIALIZED (
+         SELECT t.list,
+                (SELECT string_agg(quote_literal(lexeme), ' | ')::tsquery
+                   FROM unnest(to_tsvector('english', t.text))
+                  WHERE lexeme NOT IN (SELECT word FROM common WHERE word IS NOT NULL)) AS query
+           FROM unnest($2::text[]) WITH ORDINALITY AS t(text, list)
+       )
+       SELECT e.list::int, m.id, m.score
+         FROM unnest($1::text[]) WITH ORDINALITY AS e(embedding, list),
+              LATERAL (SELECT id, -(embedding <=> e.embedding::halfvec(1024)) AS score
+                         FROM ${LIBRARY_TABLE}
+                        ORDER BY embedding <=> e.embedding::halfvec(1024) LIMIT $3) m
+       UNION ALL
+       SELECT (cardinality($1::text[]) + wanted.list)::int, w.id, w.score
+         FROM wanted,
+              LATERAL (SELECT id, ts_rank_cd(keywords, wanted.query, 1) AS score
+                         FROM ${LIBRARY_TABLE} WHERE keywords @@ wanted.query
+                        ORDER BY score DESC LIMIT $3) w`,
+      [embeddings.map((e) => JSON.stringify(e)), texts, limit]
     );
-    return rows.sort((a, b) => a.distance - b.distance).slice(0, limit);
+    return Array.from({ length: embeddings.length + texts.length }, (_, i) =>
+      rows
+        .filter((row) => row.list === i + 1)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit)
+        .map((row) => row.id)
+    );
   }
 
-  /** Passages holding the words of the queries, those with the most of them first. */
-  async byWords(queries: string[], limit: number): Promise<Passage[]> {
-    const words = new Set(queries.join(" ").toLowerCase().match(/[a-z]{3,}/g) || []);
-    if (words.size === 0) return [];
-    const rows = await this.onEveryShard<Passage & { rank: number }>(
-      `SELECT ${COLUMNS}, ts_rank_cd(keywords, query, 1) AS rank
-         FROM ${LIBRARY_TABLE}, websearch_to_tsquery('english', $1) query
-        WHERE keywords @@ query ORDER BY rank DESC LIMIT $2`,
-      [[...words].join(" OR "), limit]
+  /** The passages with these ids, in the same order. */
+  async byIds(ids: string[]): Promise<Passage[]> {
+    const rows = await this.onEveryShard<Passage>(
+      `SELECT ${COLUMNS} FROM ${LIBRARY_TABLE} WHERE id = ANY($1::text[])`,
+      [ids]
     );
-    return rows.sort((a, b) => b.rank - a.rank).slice(0, limit);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return ids.map((id) => byId.get(id)).filter((p): p is Passage => !!p);
   }
 
   /** Quran passages covering any of the verses. */
