@@ -6,7 +6,13 @@ import { FavoriteRepository } from "../repositories/favorite.repository";
 import { IAnswer, ISource } from "../models/answer";
 import slugify from "slugify";
 import { Metadata } from "../models/types";
-import { CitationTracker, buildAnswerPrompt, describeSource } from "./answer-prompt";
+import {
+  CitationTracker,
+  buildAnswerPrompt,
+  describeSource,
+  orderCitations,
+  quranFirst,
+} from "./answer-prompt";
 import { QuoteChecker } from "./quote-check";
 
 const SOURCE_TYPES: Record<Metadata["type"], ISource["type"]> = {
@@ -79,7 +85,9 @@ export class QaService {
     const slug = this._create_slug(question);
 
     console.log("Searching for relevant sources in the vector index...");
-    const context = await this.vectorService.search(question, PASSAGES_PER_ANSWER);
+    const context = quranFirst(
+      await this.vectorService.search(question, PASSAGES_PER_ANSWER)
+    );
 
     if (context.length === 0) {
       const answerData = {
@@ -103,9 +111,11 @@ export class QaService {
     const written = await this.geminiService.generateAnswer(
       buildAnswerPrompt(question, context)
     );
-    const answerHtml =
-      tracker.push(quotes.push(written) + quotes.end()) + tracker.end();
-    const cited = tracker.cited.map((i) => context[i]);
+    const text = tracker.push(quotes.push(written) + quotes.end()) + tracker.end();
+    const { answer: answerHtml, cited } = orderCitations(
+      text,
+      tracker.cited.map((i) => context[i])
+    );
     console.log("Successfully generated answer.");
 
     const answerSnippet = this._create_answer_snippet(answerHtml);
@@ -133,7 +143,7 @@ export class QaService {
    * Yields events for real-time UI updates
    */
   async *askQuestionStream(question: string): AsyncGenerator<{
-    type: "thinking" | "sources" | "answer-chunk" | "done" | "error";
+    type: "thinking" | "sources" | "answer-chunk" | "answer" | "done" | "error";
     data: any;
   }> {
     try {
@@ -146,7 +156,9 @@ export class QaService {
       };
 
       // Step 2: Search for sources
-      const context = await this.vectorService.search(question, PASSAGES_PER_ANSWER);
+      const context = quranFirst(
+      await this.vectorService.search(question, PASSAGES_PER_ANSWER)
+    );
 
       // Log sources for debugging
       console.log(`Found ${context.length} sources:`);
@@ -198,10 +210,20 @@ export class QaService {
         console.warn(`Removed ${quotes.removed} quotations not found in the sources.`);
       }
 
+      // The numbers followed the order of writing until now. The final version
+      // lists the Quran first, and replaces what the page shows.
+      const final = orderCitations(
+        fullAnswer,
+        tracker.cited.map((i) => context[i])
+      );
+      fullAnswer = final.answer;
+      sources = this._format_sources(final.cited);
+      yield { type: "answer", data: { answer: fullAnswer, sources } };
+
       // Step 5: Save to database
       const slug = this._create_slug(question);
       const answerSnippet = this._create_answer_snippet(fullAnswer);
-      const categoryName = this._determine_category(tracker.cited.map((i) => context[i]));
+      const categoryName = this._determine_category(final.cited);
       const category = await this.categoryService.findOrCreateCategory(
         categoryName
       );
