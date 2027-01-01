@@ -11,6 +11,9 @@ import { getPostgresShardManager } from "../services/postgres-shard.service";
 dotenv.config();
 
 const BATCH = 20;
+// Cloudflare counts every text in a request at the length of the longest one,
+// and allows 60,000 tokens in total.
+const MAX_BATCH_CHARS = 100000;
 const TABLE = "document_vectors_cloudflare";
 
 async function main(): Promise<void> {
@@ -29,12 +32,16 @@ async function main(): Promise<void> {
 
     let done = 0;
     for (;;) {
-      const { rows } = await run(
+      // Shortest first, so passages sent together have similar lengths.
+      const { rows: next } = await run(
         `SELECT d.id, d.text FROM document_embeddings d
           WHERE NOT EXISTS (SELECT 1 FROM ${TABLE} v WHERE v.id = d.id)
-          ORDER BY d.id LIMIT ${BATCH}`
+          ORDER BY length(d.text), d.id LIMIT ${BATCH}`
       );
-      if (rows.length === 0) break;
+      if (next.length === 0) break;
+      const rows = next.filter(
+        (row, i) => i === 0 || (i + 1) * row.text.length <= MAX_BATCH_CHARS
+      );
 
       const vectors = await cloudflare.embedTexts(rows.map((r) => r.text));
       await run(
@@ -44,8 +51,9 @@ async function main(): Promise<void> {
         [rows.map((r) => r.id), vectors.map((v) => JSON.stringify(v))]
       );
 
+      const before = done;
       done += rows.length;
-      if (done % 1000 < BATCH) {
+      if (Math.floor(done / 1000) > Math.floor(before / 1000)) {
         console.log(`database ${shardId}: ${done} passages embedded`);
       }
     }
