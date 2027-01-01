@@ -21,32 +21,35 @@ export class CloudflareService {
   }
 
   async embedContent(text: string): Promise<number[]> {
+    return (await this.embedTexts([text]))[0];
+  }
+
+  /** bge-m3 needs no search instruction, so queries are embedded as they are. */
+  async embedQuery(query: string): Promise<number[]> {
+    return this.embedContent(query);
+  }
+
+  /** Embeds several texts in one request. */
+  async embedTexts(texts: string[]): Promise<number[][]> {
     const response = await fetch(this.url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${this.token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ text: [text] }),
-      signal: AbortSignal.timeout(20000),
+      body: JSON.stringify({ text: texts }),
+      signal: AbortSignal.timeout(60000),
     });
 
     const body: any = await response.json().catch(() => null);
-    const embedding = body?.result?.data?.[0];
+    const data = body?.result?.data;
 
-    if (!response.ok || !Array.isArray(embedding) || embedding.length === 0) {
-      const reason = body?.errors?.[0]?.message || "no embedding returned";
+    if (!response.ok || !Array.isArray(data) || data.length !== texts.length) {
+      const reason = body?.errors?.[0]?.message || "no embeddings returned";
       throw new Error(`Cloudflare AI error (${response.status}): ${reason}`);
     }
 
-    return embedding;
-  }
-
-  /** Same instruction prefix as the Hugging Face service. */
-  async embedQuery(query: string): Promise<number[]> {
-    return this.embedContent(
-      `Represent this sentence for searching relevant passages: ${query}`
-    );
+    return data;
   }
 
   getEmbeddingDimension(): number {
