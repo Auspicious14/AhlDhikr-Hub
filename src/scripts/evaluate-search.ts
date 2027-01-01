@@ -134,9 +134,16 @@ async function rerank(question: string, passages: Passage[]): Promise<Passage[]>
 }
 
 async function embedAll(cloudflare: CloudflareService, passages: Passage[]): Promise<number[][]> {
+  const batches: Passage[][] = [];
+  for (let i = 0; i < passages.length; i += 40) batches.push(passages.slice(i, i + 40));
+
   const vectors: number[][] = [];
-  for (let i = 0; i < passages.length; i += 40) {
-    vectors.push(...(await cloudflare.embedTexts(passages.slice(i, i + 40).map((p) => p.text))));
+  // A few requests at a time keeps the run short without hitting rate limits.
+  for (let i = 0; i < batches.length; i += 5) {
+    const group = await Promise.all(
+      batches.slice(i, i + 5).map((batch) => cloudflare.embedTexts(batch.map((p) => p.text)))
+    );
+    vectors.push(...group.flat());
   }
   return vectors;
 }
