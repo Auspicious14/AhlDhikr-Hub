@@ -14,6 +14,11 @@ const BATCH = 20;
 // Cloudflare counts every text in a request at the length of the longest one,
 // and allows 60,000 tokens in total.
 const MAX_BATCH_CHARS = 100000;
+// bge-m3 rejects texts over 8,192 tokens, so longer ones are searched by their
+// first part (about 2.7 characters per token).
+const MAX_TEXT_CHARS = 20000;
+// Some passages were stored without any text and have nothing to search.
+const HAS_TEXT = "d.text ~ '[^[:space:]]'";
 const TABLE = "document_vectors_cloudflare";
 
 async function main(): Promise<void> {
@@ -34,8 +39,8 @@ async function main(): Promise<void> {
     for (;;) {
       // Shortest first, so passages sent together have similar lengths.
       const { rows: next } = await run(
-        `SELECT d.id, d.text FROM document_embeddings d
-          WHERE NOT EXISTS (SELECT 1 FROM ${TABLE} v WHERE v.id = d.id)
+        `SELECT d.id, left(d.text, ${MAX_TEXT_CHARS}) AS text FROM document_embeddings d
+          WHERE ${HAS_TEXT} AND NOT EXISTS (SELECT 1 FROM ${TABLE} v WHERE v.id = d.id)
           ORDER BY length(d.text), d.id LIMIT ${BATCH}`
       );
       if (next.length === 0) break;
@@ -68,12 +73,12 @@ async function main(): Promise<void> {
     END $$`);
 
     const { rows } = await run(
-      `SELECT (SELECT count(*) FROM document_embeddings) AS passages,
+      `SELECT (SELECT count(*) FROM document_embeddings d WHERE ${HAS_TEXT}) AS passages,
               (SELECT count(*) FROM ${TABLE}) AS vectors,
               pg_size_pretty(pg_database_size(current_database())) AS size`
     );
     console.log(
-      `database ${shardId}: ${rows[0].vectors} of ${rows[0].passages} passages, size ${rows[0].size}`
+      `database ${shardId}: ${rows[0].vectors} of ${rows[0].passages} passages with text, size ${rows[0].size}`
     );
   }
   process.exit(0);
