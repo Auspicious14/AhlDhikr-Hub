@@ -1,3 +1,4 @@
+import { CloudflareService } from "./cloudflare.service";
 import { GeminiService } from "./gemini.service";
 import { HuggingFaceService } from "./huggingface.service";
 import { LocalEmbeddingService } from "./local-embedding.service";
@@ -5,11 +6,15 @@ import * as dotenv from "dotenv";
 
 dotenv.config();
 
-export type EmbeddingProvider = "gemini" | "huggingface" | "local";
+export type EmbeddingProvider = "cloudflare" | "gemini" | "huggingface" | "local";
 
 export class EmbeddingService {
   private provider: EmbeddingProvider;
-  private service: GeminiService | HuggingFaceService | LocalEmbeddingService;
+  private service:
+    | CloudflareService
+    | GeminiService
+    | HuggingFaceService
+    | LocalEmbeddingService;
 
   constructor(provider?: EmbeddingProvider) {
     this.provider = provider || this.detectProvider();
@@ -22,6 +27,7 @@ export class EmbeddingService {
     const envProvider = process.env.EMBEDDING_PROVIDER?.toLowerCase();
 
     if (
+      envProvider === "cloudflare" ||
       envProvider === "gemini" ||
       envProvider === "huggingface" ||
       envProvider === "local"
@@ -41,10 +47,13 @@ export class EmbeddingService {
   }
 
   private createService():
+    | CloudflareService
     | GeminiService
     | HuggingFaceService
     | LocalEmbeddingService {
     switch (this.provider) {
+      case "cloudflare":
+        return new CloudflareService();
       case "gemini":
         return new GeminiService();
       case "huggingface":
@@ -63,18 +72,15 @@ export class EmbeddingService {
     }
   }
 
-  // async embedContent(text: string): Promise<number[]> {
-  //   return await this.service.embedQuery(text);
-  // }
+  /** Embeds text as it is, without the search instruction added to queries. */
+  async embedContent(text: string): Promise<number[]> {
+    if (this.service instanceof GeminiService) {
+      return await this.service.embedQuery(text);
+    }
+    return await this.service.embedContent(text);
+  }
 
   async embedQuery(query: string): Promise<number[]> {
-    if (
-      this.service instanceof LocalEmbeddingService ||
-      this.service instanceof HuggingFaceService
-    ) {
-      return await this.service.embedQuery(query);
-    }
-
     return await this.service.embedQuery(query);
   }
 
@@ -84,6 +90,7 @@ export class EmbeddingService {
 
   getEmbeddingDimension(): number {
     if (
+      this.service instanceof CloudflareService ||
       this.service instanceof HuggingFaceService ||
       this.service instanceof LocalEmbeddingService
     ) {

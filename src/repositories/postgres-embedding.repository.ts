@@ -4,6 +4,17 @@ import {
   getPostgresShardManager,
 } from "../services/postgres-shard.service";
 
+/**
+ * Vectors must come from the same model and pooling as the question, so each
+ * has its own table. The stored double precision[] vectors are mean pooled;
+ * Cloudflare uses CLS pooling.
+ */
+export function vectorTable(): string {
+  return process.env.EMBEDDING_PROVIDER?.toLowerCase() === "cloudflare"
+    ? "document_vectors_cloudflare"
+    : "document_vectors";
+}
+
 interface EmbeddingRow {
   id: number;
   embedding: number[];
@@ -186,7 +197,7 @@ export class PostgresEmbeddingRepository {
           shardId,
           `SELECT d.metadata, n.distance
              FROM (SELECT id, embedding <=> $1::halfvec(1024) AS distance
-                     FROM document_vectors
+                     FROM ${vectorTable()}
                     ORDER BY distance
                     LIMIT $2) n
              JOIN document_embeddings d USING (id)`,

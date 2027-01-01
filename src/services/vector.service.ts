@@ -8,7 +8,9 @@ let isIndexLoaded = false;
 let metadata: Metadata[] = [];
 
 const searchesInDatabase = (): boolean =>
-  process.env.SEARCH_IN_DATABASE === "true";
+  process.env.SEARCH_IN_DATABASE === "true" ||
+  // The vectors loaded into memory do not match Cloudflare's questions.
+  process.env.EMBEDDING_PROVIDER?.toLowerCase() === "cloudflare";
 
 const normalizeVector = (v: number[]): number[] => {
   const magnitude = Math.sqrt(v.reduce((acc, val) => acc + val * val, 0));
