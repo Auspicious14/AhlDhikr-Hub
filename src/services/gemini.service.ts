@@ -58,67 +58,17 @@ export class GeminiService {
     }
   }
 
-  async generateAnswer(question: string, context: string[]): Promise<string> {
-    const systemPrompt = `You are a knowledgeable Islamic Scholar Assistant.
-    
-    YOUR KNOWLEDGE BASE:
-    You have been provided with specific excerpts from the Quran, Hadith, Tasfir and Seerah (Biography).
-
-    INSTRUCTIONS:
-    1. **Prioritize Explicit Text:** If the answer is found directly in the provided [Context], cite it as [Source: ...].
-    2. **Synthesize Facts:** If the user asks a factual question (e.g., "How many wives?", "When was the Battle of Badr?"), look for "Seerah" or "Historical Consensus" in the provided context.
-    3. **Handle Gaps Gracefully:** - If the context contains related hadith but NOT the exact answer (e.g., mention of a wife, but not the total number), DO NOT guess.
-       - Instead, state: "The specific sources provided generally discuss [Topic found in context], but do not explicitly state [Missing Detail]."
-    4. **Tone:** Respectful, precise, and academic.
-
-    CONTEXT provided for this question:
-    ${context.join("\n\n")}
-
-    Question: ${question}`;
-    const prompt = [
-      systemPrompt,
-      "Here are the sources:",
-      ...context.map((c, i) => `Source ${i + 1}: ${c}`),
-      `\nQuestion: ${question}`,
-    ].join("\n\n");
-
+  async generateAnswer(prompt: string): Promise<string> {
     try {
       const result = await this.generativeModel.generateContent(prompt);
-      const response = await result.response;
-      return response.text();
+      return result.response.text();
     } catch (error) {
       console.error("Error generating answer from Gemini:", error);
       throw new Error("Failed to generate answer.");
     }
   }
 
-  async *generateAnswerStream(
-    question: string,
-    context: string[]
-  ): AsyncGenerator<string> {
-    const systemPrompt = `You are a knowledgeable Islamic Scholar Assistant.
-    
-    YOUR KNOWLEDGE BASE:
-    You have been provided with specific excerpts from the Quran, Hadith, Tasir and Seerah (Biography).
-
-    INSTRUCTIONS:
-    1. **Prioritize Explicit Text:** If the answer is found directly in the provided [Context], cite it as [Source: ...].
-    2. **Synthesize Facts:** If the user asks a factual question (e.g., "How many wives?", "When was the Battle of Badr?"), look for "Seerah" or "Historical Consensus" in the provided context.
-    3. **Handle Gaps Gracefully:** - If the context contains related hadith but NOT the exact answer (e.g., mention of a wife, but not the total number), DO NOT guess.
-       - Instead, state: "The specific sources provided generally discuss [Topic found in context], but do not explicitly state [Missing Detail]."
-    4. **Tone:** Respectful, precise, and academic.
-
-    CONTEXT provided for this question:
-    ${context.join("\n\n")}
-
-    Question: ${question}`;
-    const prompt = [
-      systemPrompt,
-      "Here are the sources:",
-      ...context.map((c, i) => `Source ${i + 1}: ${c}`),
-      `\nQuestion: ${question}`,
-    ].join("\n\n");
-
+  async *generateAnswerStream(prompt: string): AsyncGenerator<string> {
     try {
       const result = await this.generativeModel.generateContentStream(prompt);
 

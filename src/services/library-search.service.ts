@@ -1,0 +1,145 @@
+import { Passage, toMetadata } from "../library/passage";
+import { Metadata } from "../models/types";
+import { LibraryRepository } from "../repositories/library.repository";
+import { CloudflareService } from "./cloudflare.service";
+
+const PER_LIST = 30;
+const POOL = 40;
+const MAX_TAFSIR_PER_SECTION = 2;
+const SECTIONS_TO_EXPAND = 2;
+
+const REWRITE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const RERANK_MODEL = "@cf/baai/bge-reranker-base";
+
+const REWRITE_INSTRUCTIONS =
+  "You write search queries for a library of English translations of the Quran, tafsir and hadith. " +
+  "Given a question, write 4 short queries, one per line, without numbering. Use the names, events and " +
+  "wording such texts use, including Arabic terms and alternative names. Describe the event or rule that " +
+  "answers the question. Do not quote any text and do not give any reference numbers.";
+
+/**
+ * Finds the passages that answer a question: rephrases it, searches by meaning
+ * and by words, then scores the results against the question.
+ */
+export class LibrarySearchService {
+  private library = new LibraryRepository();
+  private cloudflare = new CloudflareService();
+
+  async search(question: string, limit: number): Promise<Metadata[]> {
+    return (await this.findPassages(question, limit)).map(toMetadata);
+  }
+
+  async findPassages(question: string, limit: number): Promise<Passage[]> {
+    const queries = [question, ...(await this.rewrite(question))];
+    const embeddings = await this.cloudflare.embedTexts(queries);
+
+    const lists = await Promise.all([
+      ...embeddings.map((embedding) => this.library.byMeaning(embedding, PER_LIST)),
+      this.library.byWords([question], PER_LIST),
+      this.library.byWords(queries.slice(1), PER_LIST),
+    ]);
+
+    const pool = fuse(lists).slice(0, POOL);
+    const ranked = await this.rerank(question, pool);
+    const chosen = withoutRepeats(ranked).slice(0, limit);
+    return this.addVerses(chosen, limit);
+  }
+
+  /** Search still works with the question alone if this fails. */
+  async rewrite(question: string): Promise<string[]> {
+    try {
+      const result = await this.cloudflare.run<{ response: unknown }>(REWRITE_MODEL, {
+        max_tokens: 200,
+        temperature: 0,
+        messages: [
+          { role: "system", content: REWRITE_INSTRUCTIONS },
+          { role: "user", content: question.slice(0, 1000) },
+        ],
+      });
+      return String(result.response)
+        .split("\n")
+        .map((line) => line.replace(/^[\s\d.*-]+/, "").trim())
+        .filter(Boolean)
+        .slice(0, 4);
+    } catch (error) {
+      console.warn("Could not rephrase the question:", error);
+      return [];
+    }
+  }
+
+  private async rerank(question: string, pool: Passage[]): Promise<Passage[]> {
+    if (pool.length === 0) return [];
+    try {
+      const result = await this.cloudflare.run<{ response: { id: number; score: number }[] }>(
+        RERANK_MODEL,
+        {
+          query: question,
+          contexts: pool.map((p) => ({ text: p.searchText.slice(0, 1500) })),
+          top_k: pool.length,
+        }
+      );
+      // The reranker is small, so its order is combined with the search order.
+      const scored = [...result.response].sort((a, b) => b.score - a.score).map((r) => pool[r.id]);
+      return fuse([scored, scored, pool]);
+    } catch (error) {
+      console.warn("Could not score the results:", error);
+      return pool;
+    }
+  }
+
+  /** A tafsir section is about certain verses, so show those verses too. */
+  private async addVerses(chosen: Passage[], limit: number): Promise<Passage[]> {
+    const covered = new Set(chosen.filter((p) => p.type === "quran").flatMap((p) => p.verses));
+    const missing = chosen
+      .filter((p) => p.type === "tafsir" && !p.verses.some((v) => covered.has(v)))
+      .slice(0, SECTIONS_TO_EXPAND);
+    if (missing.length === 0) return chosen;
+
+    const candidates = await this.library.quranCovering(missing.flatMap((p) => p.verses));
+    const added = missing
+      .map((section) => bestCover(candidates, section.verses))
+      .filter((p): p is Passage => !!p);
+    const unique = [...new Map(added.map((p) => [p.id, p])).values()];
+    return [...chosen.slice(0, limit - unique.length), ...unique];
+  }
+}
+
+const overlap = (a: string[], b: string[]): number => a.filter((v) => b.includes(v)).length;
+
+function bestCover(candidates: Passage[], verses: string[]): Passage | undefined {
+  return candidates
+    .filter((c) => overlap(c.verses, verses) > 0)
+    .sort((a, b) => overlap(b.verses, verses) - overlap(a.verses, verses))[0];
+}
+
+/** Passages ranked well by several lists come first. */
+function fuse(lists: Passage[][]): Passage[] {
+  const scores = new Map<string, { passage: Passage; score: number }>();
+  for (const list of lists) {
+    list.forEach((passage, rank) => {
+      const entry = scores.get(passage.id) || { passage, score: 0 };
+      entry.score += 1 / (60 + rank);
+      scores.set(passage.id, entry);
+    });
+  }
+  return [...scores.values()].sort((a, b) => b.score - a.score).map((entry) => entry.passage);
+}
+
+/** Drops overlapping verse groups, repeated hadiths and extra tafsir parts. */
+function withoutRepeats(passages: Passage[]): Passage[] {
+  const kept: Passage[] = [];
+  for (const passage of passages) {
+    const repeated = kept.filter((other) => {
+      if (other.type !== passage.type) return false;
+      if (passage.type === "quran") {
+        return overlap(passage.verses, other.verses) * 2 > passage.verses.length;
+      }
+      if (passage.type === "tafsir") return other.verses[0] === passage.verses[0];
+      return ending(other.text) === ending(passage.text);
+    }).length;
+    if (repeated < (passage.type === "tafsir" ? MAX_TAFSIR_PER_SECTION : 1)) kept.push(passage);
+  }
+  return kept;
+}
+
+const ending = (text: string): string => text.toLowerCase().replace(/[^a-z]/g, "").slice(-100);

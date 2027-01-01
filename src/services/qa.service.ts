@@ -6,6 +6,18 @@ import { FavoriteRepository } from "../repositories/favorite.repository";
 import { IAnswer, ISource } from "../models/answer";
 import slugify from "slugify";
 import { Metadata } from "../models/types";
+import { CitationTracker, buildAnswerPrompt, describeSource } from "./answer-prompt";
+import { QuoteChecker } from "./quote-check";
+
+const SOURCE_TYPES: Record<Metadata["type"], ISource["type"]> = {
+  quran: "Qur'an",
+  hadith: "Hadith",
+  tafsir: "Tafsir",
+  dua: "Dua",
+  seerah: "Seerah",
+};
+
+const PASSAGES_PER_ANSWER = 10;
 
 export class QaService {
   private geminiService: GeminiService;
@@ -50,23 +62,15 @@ export class QaService {
   }
 
   private _format_sources(context: Metadata[]): ISource[] {
-    return context.map((c) => {
-      let type: "Hadith" | "Qur'an" | "Tafsir" = "Qur'an";
-      if (c.source.startsWith("Hadith")) {
-        type = "Hadith";
-      } else if (c.source.startsWith("Tafsir")) {
-        type = "Tafsir";
-      }
-      return {
-        citation: c.source,
-        type: type,
-        text: c.text, // Include the actual verse/hadith/tafsir text
-        url: "#", // Placeholder
-        arabic: "", // Placeholder
-        transliteration: "", // Placeholder
-        audioUrl: "#", // Placeholder
-      };
-    });
+    return context.map((c) => ({
+      citation: describeSource(c),
+      type: SOURCE_TYPES[c.type],
+      text: c.text, // Include the actual verse/hadith/tafsir text
+      url: c.url || "#",
+      arabic: c.hadithArabic || c.arabic || "",
+      transliteration: c.transliteration || "",
+      audioUrl: "#", // Placeholder
+    }));
   }
 
   async askQuestion(question: string): Promise<IAnswer> {
@@ -75,7 +79,7 @@ export class QaService {
     const slug = this._create_slug(question);
 
     console.log("Searching for relevant sources in the vector index...");
-    const context = await this.vectorService.search(question, 3);
+    const context = await this.vectorService.search(question, PASSAGES_PER_ANSWER);
 
     if (context.length === 0) {
       const answerData = {
@@ -92,21 +96,24 @@ export class QaService {
     }
 
     console.log(`Found ${context.length} relevant sources.`);
-    const contextTexts = context.map((c) => `[Source: ${c.source}] ${c.text}`);
 
     console.log("Generating answer with Gemini...");
-    const answerHtml = await this.geminiService.generateAnswer(
-      question,
-      contextTexts
+    const tracker = new CitationTracker(context.length);
+    const quotes = new QuoteChecker(context.map((c) => c.text), question);
+    const written = await this.geminiService.generateAnswer(
+      buildAnswerPrompt(question, context)
     );
+    const answerHtml =
+      tracker.push(quotes.push(written) + quotes.end()) + tracker.end();
+    const cited = tracker.cited.map((i) => context[i]);
     console.log("Successfully generated answer.");
 
     const answerSnippet = this._create_answer_snippet(answerHtml);
-    const categoryName = this._determine_category(context);
+    const categoryName = this._determine_category(cited);
     const category = await this.categoryService.findOrCreateCategory(
       categoryName
     );
-    const sources = this._format_sources(context);
+    const sources = this._format_sources(cited);
 
     const answerData: Partial<IAnswer> = {
       question,
@@ -138,8 +145,8 @@ export class QaService {
         data: { message: "Searching for relevant sources..." },
       };
 
-      // Step 2: Search for sources (increased to 10 for better coverage)
-      const context = await this.vectorService.search(question, 10);
+      // Step 2: Search for sources
+      const context = await this.vectorService.search(question, PASSAGES_PER_ANSWER);
 
       // Log sources for debugging
       console.log(`Found ${context.length} sources:`);
@@ -158,34 +165,43 @@ export class QaService {
         return;
       }
 
-      // Step 3: Send sources
-      const sources = this._format_sources(context);
-      yield {
-        type: "sources",
-        data: { sources, count: context.length },
-      };
+      // Step 3: Tell the page that the search is over. Sources follow as the
+      // answer cites them, so passages it did not use are never listed.
+      yield { type: "sources", data: { sources: [], count: 0 } };
 
       // Step 4: Stream answer chunks
-      const contextTexts = context.map(
-        (c) => `[Source: ${c.source}] ${c.text}`
-      );
+      const tracker = new CitationTracker(context.length);
+      const quotes = new QuoteChecker(context.map((c) => c.text), question);
+      let sources: ISource[] = [];
       let fullAnswer = "";
 
+      const release = (text: string): { type: "sources" | "answer-chunk"; data: any }[] => {
+        const events: { type: "sources" | "answer-chunk"; data: any }[] = [];
+        if (tracker.cited.length > sources.length) {
+          sources = this._format_sources(tracker.cited.map((i) => context[i]));
+          events.push({ type: "sources", data: { sources, count: sources.length } });
+        }
+        if (text) {
+          fullAnswer += text;
+          events.push({ type: "answer-chunk", data: { chunk: text } });
+        }
+        return events;
+      };
+
       for await (const chunk of this.geminiService.generateAnswerStream(
-        question,
-        contextTexts
+        buildAnswerPrompt(question, context)
       )) {
-        fullAnswer += chunk;
-        yield {
-          type: "answer-chunk",
-          data: { chunk },
-        };
+        yield* release(tracker.push(quotes.push(chunk)));
+      }
+      yield* release(tracker.push(quotes.end()) + tracker.end());
+      if (quotes.removed > 0) {
+        console.warn(`Removed ${quotes.removed} quotations not found in the sources.`);
       }
 
       // Step 5: Save to database
       const slug = this._create_slug(question);
       const answerSnippet = this._create_answer_snippet(fullAnswer);
-      const categoryName = this._determine_category(context);
+      const categoryName = this._determine_category(tracker.cited.map((i) => context[i]));
       const category = await this.categoryService.findOrCreateCategory(
         categoryName
       );

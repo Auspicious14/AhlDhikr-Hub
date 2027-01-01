@@ -5,7 +5,7 @@
 const MODEL = "@cf/baai/bge-m3";
 
 export class CloudflareService {
-  private url: string;
+  private baseUrl: string;
   private token: string;
 
   constructor() {
@@ -16,7 +16,7 @@ export class CloudflareService {
         "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN must both be set."
       );
     }
-    this.url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`;
+    this.baseUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run`;
     this.token = token;
   }
 
@@ -31,25 +31,31 @@ export class CloudflareService {
 
   /** Embeds several texts in one request. */
   async embedTexts(texts: string[]): Promise<number[][]> {
-    const response = await fetch(this.url, {
+    const { data } = await this.run<{ data?: number[][] }>(MODEL, { text: texts }, 60000);
+    if (!Array.isArray(data) || data.length !== texts.length) {
+      throw new Error("Cloudflare AI error: no embeddings returned");
+    }
+    return data;
+  }
+
+  /** Runs any Workers AI model and returns its result. */
+  async run<T>(model: string, input: unknown, timeoutMs = 20000): Promise<T> {
+    const response = await fetch(`${this.baseUrl}/${model}`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${this.token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ text: texts }),
-      signal: AbortSignal.timeout(60000),
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     const body: any = await response.json().catch(() => null);
-    const data = body?.result?.data;
-
-    if (!response.ok || !Array.isArray(data) || data.length !== texts.length) {
-      const reason = body?.errors?.[0]?.message || "no embeddings returned";
+    if (!response.ok || !body?.result) {
+      const reason = body?.errors?.[0]?.message || "no result returned";
       throw new Error(`Cloudflare AI error (${response.status}): ${reason}`);
     }
-
-    return data;
+    return body.result;
   }
 
   getEmbeddingDimension(): number {

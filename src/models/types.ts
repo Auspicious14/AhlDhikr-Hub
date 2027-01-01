@@ -28,6 +28,9 @@ export interface Metadata {
   text: string;
   source: string;
   type: 'quran' | 'hadith' | 'tafsir' | 'dua' | 'seerah';
+  // Set on passages from the rebuilt library, ready to show
+  citation?: string;
+  url?: string;
   // Quran-specific fields
   surah?: {
     number: number;

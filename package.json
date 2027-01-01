@@ -12,6 +12,8 @@
     "build-index": "ts-node src/services/vector.service.ts build",
     "compare-search": "ts-node src/scripts/compare-search.ts",
     "reembed-cloudflare": "ts-node src/scripts/reembed-cloudflare.ts",
+    "build-library": "ts-node src/scripts/build-library.ts",
+    "evaluate-search": "ts-node src/scripts/evaluate-search.ts",
     "check-search": "ts-node src/scripts/check-search.ts",
     "monitor-shards": "ts-node src/scripts/monitor_shards.ts",
     "add-tafsir": "ts-node src/scripts/add-tafsir-to-index.ts",
