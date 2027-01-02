@@ -7,6 +7,8 @@ const PER_LIST = 30;
 const POOL = 60;
 const MAX_TAFSIR_PER_SECTION = 2;
 const SECTIONS_TO_EXPAND = 2;
+/** More than this crowds out the hadiths when a hadith holds the answer. */
+const MAX_SUGGESTED_VERSES = 3;
 
 const REWRITE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const RETRY_AFTER_MS = 2000;
@@ -18,7 +20,7 @@ const REWRITE_INSTRUCTIONS =
   "Given a question, write 4 short queries, one per line, without numbering. Use the names, events and " +
   "wording such texts use, including Arabic terms and alternative names. Describe the event or rule that " +
   "answers the question. Do not quote any text. Then write one last line that starts with VERSES: and " +
-  "lists up to 5 Quran verses that answer the question directly, the best first, like 2:255, 112:1-4. " +
+  "lists up to 3 Quran verses that answer the question directly, the best first, like 2:255, 112:1-4. " +
   "Write VERSES: none if you are not sure of any.";
 
 interface Rewrite {
@@ -158,7 +160,7 @@ export function readRewrite(response: string): Rewrite {
     .slice(0, 4);
   const verses = [...lines.filter(isVerses).join(" ").matchAll(/(\d{1,3}):(\d{1,3})/g)]
     .map((match) => `${Number(match[1])}:${Number(match[2])}`)
-    .slice(0, 5);
+    .slice(0, MAX_SUGGESTED_VERSES);
   return { queries, verses };
 }
 
