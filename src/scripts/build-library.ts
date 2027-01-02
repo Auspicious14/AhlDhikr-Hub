@@ -6,7 +6,7 @@
  */
 import { createHash } from "crypto";
 import * as dotenv from "dotenv";
-import { buildDuas, buildQuran, buildSeerah, buildTafsir, fetchHadith, fetchVerses } from "../library/build";
+import { buildDuas, buildQuran, buildSeerah, buildTafsir, fetchExplainedHadith, fetchHadith, fetchVerses } from "../library/build";
 import { Passage } from "../library/passage";
 import { DataRepository } from "../repositories/data.repository";
 import { LibraryRepository } from "../repositories/library.repository";
@@ -27,9 +27,10 @@ const hashOf = (p: Passage): string =>
 
 async function collectPassages(): Promise<Passage[]> {
   const data = new DataRepository();
-  const [verses, hadith, tafsir, duas, seerah, oldVerses] = await Promise.all([
+  const [verses, hadith, explained, tafsir, duas, seerah, oldVerses] = await Promise.all([
     fetchVerses(),
     fetchHadith(),
+    fetchExplainedHadith(),
     data.getTafsir(),
     data.getDuas(),
     data.getSeerah(),
@@ -42,6 +43,7 @@ async function collectPassages(): Promise<Passage[]> {
     ...buildDuas(duas),
     ...buildSeerah(seerah),
     ...hadith,
+    ...explained,
   ];
 }
 

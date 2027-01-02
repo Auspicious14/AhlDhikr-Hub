@@ -9,8 +9,8 @@ const MAX_TAFSIR_PER_SECTION = 2;
 const SECTIONS_TO_EXPAND = 2;
 
 const REWRITE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-const REWRITE_RETRY_MS = 2000;
-const REWRITE_TIMEOUT_MS = 5000;
+const RETRY_AFTER_MS = 2000;
+const MODEL_TIMEOUT_MS = 5000;
 const RERANK_MODEL = "@cf/baai/bge-reranker-base";
 
 const REWRITE_INSTRUCTIONS =
@@ -40,16 +40,19 @@ export class LibrarySearchService {
       return result;
     };
 
-    const rephrased = await timed("rephrase", this.rewrite(question));
-    const embeddings = await timed(
-      "embed",
-      this.cloudflare.embedTexts([question, ...rephrased])
-    );
-    const lists = await timed(
-      "search",
-      this.library.search(embeddings, [question, rephrased.join(" ")], PER_LIST)
-    );
-    const pool = await timed("fetch", this.library.byIds(fuse(lists).slice(0, POOL)));
+    // The plain question is searched while it is being rephrased. This also wakes
+    // the databases, which sleep when the site is quiet.
+    const searchFor = async (texts: string[], words: string): Promise<string[][]> =>
+      texts.length === 0
+        ? []
+        : this.library.search(await this.cloudflare.embedTexts(texts), [words], PER_LIST);
+    const [plain, rephrased] = await Promise.all([
+      timed("search question", searchFor([question], question)),
+      timed("rephrase", this.rewrite(question)).then((queries) =>
+        timed("search rephrased", searchFor(queries, queries.join(" ")))
+      ),
+    ]);
+    const pool = await timed("fetch", this.library.byIds(fuse([...plain, ...rephrased]).slice(0, POOL)));
     const ranked = await timed("score", this.rerank(question, pool));
     const chosen = withoutRepeats(ranked).slice(0, limit);
     const passages = await timed("verses", this.addVerses(chosen, limit));
@@ -57,33 +60,29 @@ export class LibrarySearchService {
     return passages;
   }
 
+  /** Some requests take many times longer than usual, so a second one then races the first. */
+  private async runWithRetry<T>(model: string, input: unknown): Promise<T> {
+    const first = this.cloudflare.run<T>(model, input, MODEL_TIMEOUT_MS);
+    const quick = await Promise.race([
+      first.catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), RETRY_AFTER_MS)),
+    ]);
+    if (quick) return quick;
+    const second = this.cloudflare.run<T>(model, input, MODEL_TIMEOUT_MS);
+    return Promise.race([first.catch(() => second), second.catch(() => first)]);
+  }
+
   /** Search still works with the question alone if this fails. */
   async rewrite(question: string): Promise<string[]> {
     try {
-      const ask = () =>
-        this.cloudflare.run<{ response: unknown }>(
-          REWRITE_MODEL,
-          {
-            max_tokens: 200,
-            temperature: 0,
-            messages: [
-              { role: "system", content: REWRITE_INSTRUCTIONS },
-              { role: "user", content: question.slice(0, 1000) },
-            ],
-          },
-          REWRITE_TIMEOUT_MS
-        );
-      // One request in five takes many times longer, so a second one then races it.
-      const first = ask();
-      const quick = await Promise.race([
-        first.catch(() => null),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), REWRITE_RETRY_MS)),
-      ]);
-      let result = quick;
-      if (!result) {
-        const second = ask();
-        result = await Promise.race([first.catch(() => second), second.catch(() => first)]);
-      }
+      const result = await this.runWithRetry<{ response: unknown }>(REWRITE_MODEL, {
+        max_tokens: 200,
+        temperature: 0,
+        messages: [
+          { role: "system", content: REWRITE_INSTRUCTIONS },
+          { role: "user", content: question.slice(0, 1000) },
+        ],
+      });
       return String(result.response)
         .split("\n")
         .map((line) => line.replace(/^[\s\d.*-]+/, "").trim())
@@ -98,7 +97,7 @@ export class LibrarySearchService {
   private async rerank(question: string, pool: Passage[]): Promise<Passage[]> {
     if (pool.length === 0) return [];
     try {
-      const result = await this.cloudflare.run<{ response: { id: number; score: number }[] }>(
+      const result = await this.runWithRetry<{ response: { id: number; score: number }[] }>(
         RERANK_MODEL,
         {
           query: question,

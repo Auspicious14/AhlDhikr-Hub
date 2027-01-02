@@ -4,6 +4,7 @@ import { TafsirDocument } from "../models/tafsir.types";
 import { Passage } from "./passage";
 
 const HADITH_URL = "https://raw.githubusercontent.com/fawazahmed0/hadith-api/1/editions";
+const HADEETHENC_URL = "https://hadeethenc.com/api/v1";
 const QURAN_URL = "https://quranenc.com/api/v1/translation/sura/english_saheeh";
 
 export interface Verse {
@@ -256,6 +257,72 @@ export async function fetchHadith(): Promise<Passage[]> {
     })
   );
   return perCollection.flat();
+}
+
+/* ---------- Hadiths with explanations ---------- */
+
+interface ExplainedHadith {
+  id: string;
+  title: string;
+  hadeeth: string;
+  attribution: string;
+  grade: string;
+  explanation: string;
+  hadeeth_ar: string;
+  grade_ar: string;
+}
+
+const SOUND_ARABIC = /صحيح|حسن/;
+const WEAK_ARABIC = /ضعيف|موضوع|منكر/;
+
+/** HadeethEnc.com allows this when its text is unchanged and it is credited with a link. */
+export function buildExplainedHadith(hadiths: ExplainedHadith[]): Passage[] {
+  return hadiths
+    .filter((h) => h.hadeeth && SOUND_ARABIC.test(h.grade_ar) && !WEAK_ARABIC.test(h.grade_ar))
+    .flatMap((h) => {
+      const source = h.attribution === "Agreed upon" ? "Al-Bukhari and Muslim" : h.attribution;
+      const details = [source, h.grade].filter(Boolean).join("; ");
+      return splitText(h.explanation || "").map((part, i) => ({
+        id: `hadeethenc-${h.id}-${i + 1}`,
+        type: "hadith" as const,
+        citation: `HadeethEnc.com ${h.id} (${details})`,
+        text: `${h.hadeeth.trim()}\n\nExplanation by HadeethEnc.com: ${part}`,
+        arabic: h.hadeeth_ar || "",
+        url: `https://hadeethenc.com/en/browse/hadith/${h.id}`,
+        searchText: `${tidy(h.title)}. ${tidy(h.hadeeth)} ${tidy(part)}`,
+        verses: [],
+      }));
+    });
+}
+
+export async function fetchExplainedHadith(): Promise<Passage[]> {
+  const get = async <T>(path: string, params: object): Promise<T> =>
+    (await axios.get<T>(`${HADEETHENC_URL}/${path}/`, { params: { language: "en", ...params }, timeout: 60000 })).data;
+
+  const roots = await get<{ id: string }[]>("categories/roots", {});
+  const ids = new Set<string>();
+  for (const root of roots) {
+    for (let page = 1, last = 1; page <= last; page++) {
+      const list = await get<{ data: { id: string }[]; meta: { last_page: number } }>(
+        "hadeeths/list",
+        { category_id: root.id, page, per_page: 100 }
+      );
+      list.data.forEach((h) => ids.add(h.id));
+      last = Number(list.meta.last_page);
+    }
+  }
+
+  const all = [...ids];
+  const hadiths: ExplainedHadith[] = [];
+  for (let i = 0; i < all.length; i += 20) {
+    hadiths.push(
+      ...(await get<ExplainedHadith[]>("hadeeths/multiple", { ids: all.slice(i, i + 20).join(",") }))
+    );
+  }
+  if (hadiths.length < 1500) {
+    throw new Error(`Expected about 2,000 explained hadiths but received ${hadiths.length}.`);
+  }
+  return buildExplainedHadith(hadiths);
 }
 
 /* ---------- Duas and biography ---------- */
