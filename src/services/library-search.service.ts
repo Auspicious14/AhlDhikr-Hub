@@ -25,7 +25,8 @@ const REWRITE_INSTRUCTIONS =
   "wording such texts use, including Arabic terms and alternative names. Describe the event or rule that " +
   "answers the question. Do not quote any text. Then, only if a complete answer has parts beyond that, such as " +
   "the steps in order, amounts and rates, conditions or exceptions, write up to 3 lines that each start with " +
-  "PART: and hold a short query for one such part. Then write one last line that starts with VERSES: and " +
+  "PART: and hold a query for one such part, in the words a hadith about it would use. For how to perform Hajj, " +
+  "one could be PART: he circled the Ka'ba seven times, then walked between Safa and Marwa. Then write one last line that starts with VERSES: and " +
   "lists up to 3 Quran verses that answer the question directly, the best first, like 2:255, 112:1-4. " +
   "Write VERSES: none if you are not sure of any.";
 
@@ -67,6 +68,7 @@ export class LibrarySearchService {
         ? []
         : this.library.search(await this.embed(texts), words, PER_LIST);
     const rewriting = timed("rephrase", this.rewrite(question));
+    if (process.env.SHOW_SEARCH_QUERIES === "true") rewriting.then((r) => console.log(JSON.stringify(r)));
     const [plain, rephrased, byPart, suggested] = await Promise.all([
       timed("search question", searchFor([question], [question])),
       rewriting.then(({ queries }) =>
