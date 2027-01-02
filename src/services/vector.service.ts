@@ -1,5 +1,6 @@
 import { DataRepository } from "../repositories/data.repository";
 import { VectorRepository } from "../repositories/vector.repository";
+import { LibraryRepository } from "../repositories/library.repository";
 import { PostgresEmbeddingRepository } from "../repositories/postgres-embedding.repository";
 import { EmbeddingService } from "./embedding.service";
 import { LibrarySearchService } from "./library-search.service";
@@ -21,6 +22,10 @@ const normalizeVector = (v: number[]): number[] => {
   if (magnitude === 0) return v;
   return v.map((val) => val / magnitude);
 };
+
+/** Neon databases fall asleep after five quiet minutes. */
+const WARM_FOR_MS = 4 * 60 * 1000;
+let warmedAt = 0;
 
 export class VectorService {
   private dataRepository: DataRepository;
@@ -364,6 +369,18 @@ export class VectorService {
     console.log(
       `Successfully loaded index with ${metadata.length} documents from Postgres.`
     );
+  }
+
+  /** Gets the search ready while the visitor is still typing. */
+  async warmUp(): Promise<void> {
+    if (!usesLibrary() || Date.now() - warmedAt < WARM_FOR_MS) return;
+    warmedAt = Date.now();
+    try {
+      await new LibraryRepository().warmUp();
+    } catch (error) {
+      warmedAt = 0;
+      console.warn("Could not warm up the search:", error);
+    }
   }
 
   async search(query: string, k: number = 5): Promise<Metadata[]> {

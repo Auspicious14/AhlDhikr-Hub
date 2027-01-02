@@ -57,6 +57,11 @@ const requireIndex: RequestHandler = async (req, res, next) => {
   }
 };
 
+// Answers once the search is ready, because Vercel freezes a function after it responds.
+router.get("/warm-up", async (_req, res) => {
+  await vectorService.warmUp();
+  res.set("Cache-Control", "no-store").status(204).end();
+});
 router.post("/ask", requireIndex, (req, res) => qaController.ask(req, res));
 router.post("/ask-stream", requireIndex, (req, res) => qaController.askStream(req, res));
 router.get("/ask/:slug", (req, res) => qaController.getAnswer(req, res));

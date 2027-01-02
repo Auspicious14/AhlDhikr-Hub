@@ -179,6 +179,14 @@ export class LibraryRepository {
     );
   }
 
+  /** Wakes sleeping databases and brings the indexes into their memory, with a real search. */
+  async warmUp(): Promise<void> {
+    const samples = await this.onEveryShard<{ embedding: string }>(
+      `SELECT embedding::text AS embedding FROM ${LIBRARY_TABLE} LIMIT 2`
+    );
+    await this.search(samples.map((row) => JSON.parse(row.embedding)), ["prayer fasting charity"], 30);
+  }
+
   /** The passages with these ids, in the same order. */
   async byIds(ids: string[]): Promise<Passage[]> {
     const rows = await this.onEveryShard<Passage>(
