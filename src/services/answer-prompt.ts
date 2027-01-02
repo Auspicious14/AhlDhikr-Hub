@@ -14,7 +14,8 @@ How to answer:
 
 What you must not do:
 - Do not add facts, verses, hadiths, rulings or reference numbers that are not in the passages, even if you know them.
-- Say "the Quran says" only when you cite a passage labelled Quran. When a passage gives a scholar's own view, such as "Malik said", name the scholar.
+- Say "the Quran says" only when you cite a passage labelled Quran and the verses themselves say it. What only the translator's notes say, credit to the translator's note. When a passage gives a scholar's own view, such as "Malik said", name the scholar.
+- Do not apply a verse about certain people to everyone. If a verse or its note says who it was about, say so or leave it out.
 - Do not turn a report about one person or one event into a general rule. Say who it was about, and give a rule only where a passage states it as one.
 - When you quote, copy the words exactly from the passage. Never write a quotation from memory.
 - Do not state or guess whether a hadith is authentic unless the passage says so.
@@ -25,9 +26,15 @@ Write in Markdown with short paragraphs, and lists only where they help. The que
 
 export function buildAnswerPrompt(question: string, context: Metadata[]): string {
   const passages = context.map(
-    (passage, i) => `[${i + 1}] ${describeSource(passage)}\n${passage.text}`
+    (passage, i) => `[${i + 1}] ${describeSource(passage)}\n${labelNotes(passage)}`
   );
   return `${INSTRUCTIONS}\n\nPASSAGES\n\n${passages.join("\n\n")}\n\nQUESTION\n\n${question}`;
+}
+
+/** The translator's notes follow the verses, and must not be read as the Quran's words. */
+function labelNotes(passage: Metadata): string {
+  if (passage.type !== "quran") return passage.text;
+  return passage.text.replace(/\n\n(?=\[\d+\])/, "\n\nTranslator's notes (not the Quran's words):\n");
 }
 
 /**
