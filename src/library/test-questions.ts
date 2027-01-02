@@ -26,7 +26,7 @@ export const TEST_QUESTIONS: TestQuestion[] = [
   { question: "Will Allah forgive me if I have sinned a lot?", verses: "39:53 4:110 25:70 66:8 3:135" },
   { question: "What is the one sin Allah does not forgive?", verses: "4:48 4:116" },
   { question: "What are the five pillars of Islam?", words: /(based|built|founded|raised) (on|upon) (the following )?\(?five/i },
-  { question: "What does Islam say about going to fortune tellers?", words: /(soothsayer|fortune.?teller|diviner|kahin|visits? an? .?arraf)/i },
+  { question: "What does Islam say about going to fortune tellers?", words: /(visits?|goes to|resorts to|comes to|consults) (an? |the )?.?(arraf|soothsayer|fortune.?teller|diviner|kahin)/i },
   { question: "Can anyone else know when the Day of Judgment will come?", verses: "7:187 31:34 33:63 79:42-44 41:47" },
   { question: "Are there things written about each person before birth?", words: /(angel)[^]{0,400}(livelihood|provision|sustenance)/i },
   { question: "Is Muhammad the last prophet?", verses: "33:40", words: /no prophet after me|(seal|last) of the prophets/i },
@@ -61,10 +61,26 @@ export const TEST_QUESTIONS: TestQuestion[] = [
   // Character
   { question: "Is it a sin to talk about someone behind their back?", verses: "49:12" },
   { question: "Is suicide forbidden in Islam?", verses: "4:29-30", words: /(kill|killed|commits? suicide|throws?).{0,40}himself/i },
-  { question: "How can I control my anger?", verses: "3:134 42:37", words: /(angry|anger)/i },
+  { question: "How can I control my anger?", verses: "3:134 42:37", words: /(not (get|become|be) angry|controls? (himself|his anger)|(angry|anger)[^]{0,120}(sit down|lie down|silent|ablution|refuge|suppress|restrain))/i },
   { question: "How should I deal with people who make fun of others?", verses: "49:11" },
   { question: "How do Muslims keep patient during hardship?", verses: "2:153-157 94:5-6 3:200" },
   { question: "What does the Quran say about killing an innocent person?", verses: "5:32 4:93 17:33 6:151" },
   { question: "Should men and women lower their gaze?", verses: "24:30-31" },
-  { question: "Is it okay to be friends with a neighbour and how should I treat them?", verses: "4:36", words: /neighbou?r/i },
+  { question: "Is it okay to be friends with a neighbour and how should I treat them?", verses: "4:36", words: /(kind|good|generous|honou?r)[^.]{0,80}neighbou?r|neighbou?r[^.]{0,80}(kind|good|heir|inherit|harm|trouble)/i },
+];
+
+/** Written after the search was tuned on the questions above, to check that it also helps elsewhere. */
+export const FRESH_QUESTIONS: TestQuestion[] = [
+  { question: "Is magic allowed in Islam?", verses: "2:102" },
+  { question: "Can I marry someone who is not Muslim?", verses: "2:221 5:5 60:10" },
+  { question: "What is the punishment for stealing?", verses: "5:38" },
+  { question: "How was Jesus born without a father?", verses: "3:45-47 19:16-22 3:59" },
+  { question: "Who were the young men who slept in a cave?", verses: "18:9-26" },
+  { question: "How should a Muslim woman dress?", verses: "24:31 33:59" },
+  { question: "What should I say when someone dies?", verses: "2:156" },
+  { question: "Is it a sin to break a promise?", verses: "16:91 17:34 5:1", words: /(promise|covenant)[^]{0,80}(breaks?|betrays?|treacher)|breaks? (it|his promise)/i },
+  { question: "What happens to our souls when we sleep?", verses: "39:42 6:60" },
+  { question: "Can I lie to make peace between two people?", words: /(liar|lie|lying)[^]{0,160}(reconcil|peace|conciliat)|(reconcil|peace|conciliat)[^]{0,160}(liar|lie\b)/i },
+  { question: "Is there a reward for fasting six days in Shawwal?", words: /six[^]{0,40}shaww?al/i },
+  { question: "Should I eat with my right hand?", words: /eats?[^.]{0,60}(left|right) hand|(left|right) hand[^.]{0,60}eats?/i },
 ];

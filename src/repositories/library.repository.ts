@@ -9,6 +9,12 @@ const COLUMNS = `id, type, citation, text, arabic, url, search_text AS "searchTe
 const COMMON_WORD_SHARE = 0.1;
 
 /**
+ * How many entries the embedding index looks at. The default of 40 missed some
+ * of the closest passages, above all those loaded after the index was built.
+ */
+const INDEX_CANDIDATES = 200;
+
+/**
  * Explained hadiths from HadeethEnc.com are loaded before they are tested, so
  * they stay out of results until HADEETHENC_SEARCH is "true".
  */
@@ -123,34 +129,45 @@ export class LibraryRepository {
 
   /**
    * The ids of the best passages for each embedding, by meaning, and for each
-   * text, by words. Everything goes in one query because a small database is
-   * slow at opening connections and at sending whole passages.
+   * text, by words. A matching word counts for more the rarer it is and the
+   * shorter the passage. Everything goes in one query because a small database
+   * is slow at opening connections and at sending whole passages.
    */
   async search(embeddings: number[][], texts: string[], limit: number): Promise<string[][]> {
     const rows = await this.onEveryShard<{ list: number; id: string; score: number }>(
-      `WITH common AS MATERIALIZED (
+      `WITH setting AS MATERIALIZED (
+         SELECT set_config('hnsw.ef_search', '${INDEX_CANDIDATES}', true) AS value
+       ), total AS (
+         SELECT reltuples AS passages FROM pg_class WHERE oid = '${LIBRARY_TABLE}'::regclass
+       ), common AS MATERIALIZED (
          SELECT word FROM pg_stats,
                 unnest(most_common_elems::text::text[], most_common_elem_freqs) AS w(word, share)
           WHERE schemaname = current_schema() AND tablename = '${LIBRARY_TABLE}'
             AND attname = 'keywords' AND share > ${COMMON_WORD_SHARE}
-       ), wanted AS MATERIALIZED (
-         SELECT t.list,
-                (SELECT string_agg(quote_literal(lexeme), ' | ')::tsquery
-                   FROM unnest(to_tsvector('english', t.text))
-                  WHERE lexeme NOT IN (SELECT word FROM common WHERE word IS NOT NULL)) AS query
+       ), matches AS (
+         SELECT t.list, p.id, length(p.keywords) AS words,
+                count(*) OVER (PARTITION BY t.list, k.lexeme) AS found
            FROM unnest($2::text[]) WITH ORDINALITY AS t(text, list)
+          CROSS JOIN LATERAL unnest(to_tsvector('english', t.text)) AS k
+           JOIN ${LIBRARY_TABLE} p ON p.keywords @@ quote_literal(k.lexeme)::tsquery
+          WHERE k.lexeme NOT IN (SELECT word FROM common WHERE word IS NOT NULL)
+            AND ${isSearched()}
+       ), scored AS (
+         SELECT list, id, sum(ln(1 + total.passages / found)) / (0.4 + 0.6 * max(words) / 90.0) AS score
+           FROM matches, total GROUP BY list, id
        )
        SELECT e.list::int, m.id, m.score
-         FROM unnest($1::text[]) WITH ORDINALITY AS e(embedding, list),
+         FROM setting,
+              unnest($1::text[]) WITH ORDINALITY AS e(embedding, list),
               LATERAL (SELECT id, -(embedding <=> e.embedding::halfvec(1024)) AS score
-                         FROM ${LIBRARY_TABLE} WHERE ${isSearched()}
+                         FROM ${LIBRARY_TABLE}
+                        WHERE ${isSearched()} AND setting.value IS NOT NULL
                         ORDER BY embedding <=> e.embedding::halfvec(1024) LIMIT $3) m
        UNION ALL
-       SELECT (cardinality($1::text[]) + wanted.list)::int, w.id, w.score
-         FROM wanted,
-              LATERAL (SELECT id, ts_rank_cd(keywords, wanted.query, 1) AS score
-                         FROM ${LIBRARY_TABLE} WHERE keywords @@ wanted.query AND ${isSearched()}
-                        ORDER BY score DESC LIMIT $3) w`,
+       SELECT (cardinality($1::text[]) + w.list)::int, w.id, w.score
+         FROM (SELECT *, row_number() OVER (PARTITION BY list ORDER BY score DESC) AS place
+                 FROM scored) w
+        WHERE w.place <= $3`,
       [embeddings.map((e) => JSON.stringify(e)), texts, limit]
     );
     return Array.from({ length: embeddings.length + texts.length }, (_, i) =>
@@ -160,6 +177,14 @@ export class LibraryRepository {
         .slice(0, limit)
         .map((row) => row.id)
     );
+  }
+
+  /** Wakes sleeping databases and brings the indexes into their memory, with a real search. */
+  async warmUp(): Promise<void> {
+    const samples = await this.onEveryShard<{ embedding: string }>(
+      `SELECT embedding::text AS embedding FROM ${LIBRARY_TABLE} LIMIT 2`
+    );
+    await this.search(samples.map((row) => JSON.parse(row.embedding)), ["prayer fasting charity"], 30);
   }
 
   /** The passages with these ids, in the same order. */
