@@ -4,7 +4,7 @@ import { LibraryRepository } from "../repositories/library.repository";
 import { CloudflareService } from "./cloudflare.service";
 
 const PER_LIST = 30;
-const POOL = 40;
+const POOL = 60;
 const MAX_TAFSIR_PER_SECTION = 2;
 const SECTIONS_TO_EXPAND = 2;
 
@@ -17,7 +17,15 @@ const REWRITE_INSTRUCTIONS =
   "You write search queries for a library of English translations of the Quran, tafsir and hadith. " +
   "Given a question, write 4 short queries, one per line, without numbering. Use the names, events and " +
   "wording such texts use, including Arabic terms and alternative names. Describe the event or rule that " +
-  "answers the question. Do not quote any text and do not give any reference numbers.";
+  "answers the question. Do not quote any text. Then write one last line that starts with VERSES: and " +
+  "lists up to 5 Quran verses that answer the question directly, the best first, like 2:255, 112:1-4. " +
+  "Write VERSES: none if you are not sure of any.";
+
+interface Rewrite {
+  queries: string[];
+  /** Only used to look up stored passages, which are then scored like the rest. */
+  verses: string[];
+}
 
 /**
  * Finds the passages that answer a question: rephrases it, searches by meaning
@@ -46,14 +54,17 @@ export class LibrarySearchService {
       texts.length === 0
         ? []
         : this.library.search(await this.cloudflare.embedTexts(texts), [words], PER_LIST);
-    const [plain, rephrased] = await Promise.all([
+    const rewriting = timed("rephrase", this.rewrite(question));
+    const [plain, rephrased, suggested] = await Promise.all([
       timed("search question", searchFor([question], question)),
-      timed("rephrase", this.rewrite(question)).then((queries) =>
+      rewriting.then(({ queries }) =>
         timed("search rephrased", searchFor(queries, queries.join(" ")))
       ),
+      rewriting.then(({ verses }) => this.passagesFor(verses)),
     ]);
-    const pool = await timed("fetch", this.library.byIds(fuse([...plain, ...rephrased]).slice(0, POOL)));
-    const ranked = await timed("score", this.rerank(question, pool));
+    const lists = [...plain, ...rephrased, suggested, suggested];
+    const pool = await timed("fetch", this.library.byIds(fuse(lists).slice(0, POOL)));
+    const ranked = await timed("score", this.rerank(question, pool, suggested));
     const chosen = withoutRepeats(ranked).slice(0, limit);
     const passages = await timed("verses", this.addVerses(chosen, limit));
     console.log(`Library search: ${timings.join(", ")}`);
@@ -72,8 +83,16 @@ export class LibrarySearchService {
     return Promise.race([first.catch(() => second), second.catch(() => first)]);
   }
 
+  /** The Quran passage covering each verse, in the order given. */
+  private async passagesFor(verses: string[]): Promise<string[]> {
+    if (verses.length === 0) return [];
+    const found = await this.library.quranCovering(verses);
+    const ids = verses.map((verse) => bestCover(found, [verse])?.id);
+    return [...new Set(ids.filter((id): id is string => !!id))];
+  }
+
   /** Search still works with the question alone if this fails. */
-  async rewrite(question: string): Promise<string[]> {
+  async rewrite(question: string): Promise<Rewrite> {
     try {
       const result = await this.runWithRetry<{ response: unknown }>(REWRITE_MODEL, {
         max_tokens: 200,
@@ -83,18 +102,14 @@ export class LibrarySearchService {
           { role: "user", content: question.slice(0, 1000) },
         ],
       });
-      return String(result.response)
-        .split("\n")
-        .map((line) => line.replace(/^[\s\d.*-]+/, "").trim())
-        .filter(Boolean)
-        .slice(0, 4);
+      return readRewrite(String(result.response));
     } catch (error) {
       console.warn("Could not rephrase the question:", error);
-      return [];
+      return { queries: [], verses: [] };
     }
   }
 
-  private async rerank(question: string, pool: Passage[]): Promise<Passage[]> {
+  private async rerank(question: string, pool: Passage[], suggested: string[]): Promise<Passage[]> {
     if (pool.length === 0) return [];
     try {
       const result = await this.runWithRetry<{ response: { id: number; score: number }[] }>(
@@ -109,7 +124,7 @@ export class LibrarySearchService {
       const scored = [...result.response].sort((a, b) => b.score - a.score).map((r) => pool[r.id].id);
       const searched = pool.map((p) => p.id);
       const byId = new Map(pool.map((p) => [p.id, p]));
-      return fuse([scored, scored, searched]).map((id) => byId.get(id)!);
+      return fuse([scored, scored, searched, suggested]).map((id) => byId.get(id)!);
     } catch (error) {
       console.warn("Could not score the results:", error);
       return pool;
@@ -131,6 +146,20 @@ export class LibrarySearchService {
     const unique = [...new Map(added.map((p) => [p.id, p])).values()];
     return [...chosen.slice(0, limit - unique.length), ...unique];
   }
+}
+
+export function readRewrite(response: string): Rewrite {
+  const lines = response.split("\n").map((line) => line.trim()).filter(Boolean);
+  const isVerses = (line: string) => /^\W*verses\b/i.test(line);
+  const queries = lines
+    .filter((line) => !isVerses(line))
+    .map((line) => line.replace(/^[\s\d.*-]+/, "").trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  const verses = [...lines.filter(isVerses).join(" ").matchAll(/(\d{1,3}):(\d{1,3})/g)]
+    .map((match) => `${Number(match[1])}:${Number(match[2])}`)
+    .slice(0, 5);
+  return { queries, verses };
 }
 
 const overlap = (a: string[], b: string[]): number => a.filter((v) => b.includes(v)).length;
