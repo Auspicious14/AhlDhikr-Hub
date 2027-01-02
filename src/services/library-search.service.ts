@@ -10,6 +10,9 @@ const MAX_TAFSIR_PER_SECTION = 2;
 const SECTIONS_TO_EXPAND = 2;
 /** More than this crowds out the hadiths when a hadith holds the answer. */
 const MAX_SUGGESTED_VERSES = 3;
+const MAX_PARTS = 3;
+/** Passages kept for each part, so that one part of the answer doesn't crowd out the others. */
+const PER_PART = 2;
 
 const REWRITE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const RETRY_AFTER_MS = 2000;
@@ -20,12 +23,16 @@ const REWRITE_INSTRUCTIONS =
   "You write search queries for a library of English translations of the Quran, tafsir and hadith. " +
   "Given a question, write 4 short queries, one per line, without numbering. Use the names, events and " +
   "wording such texts use, including Arabic terms and alternative names. Describe the event or rule that " +
-  "answers the question. Do not quote any text. Then write one last line that starts with VERSES: and " +
+  "answers the question. Do not quote any text. Then, only if a complete answer has parts beyond that, such as " +
+  "the steps in order, amounts and rates, conditions or exceptions, write up to 3 lines that each start with " +
+  "PART: and hold a short query for one such part. Then write one last line that starts with VERSES: and " +
   "lists up to 3 Quran verses that answer the question directly, the best first, like 2:255, 112:1-4. " +
   "Write VERSES: none if you are not sure of any.";
 
 interface Rewrite {
   queries: string[];
+  /** Queries for the separate parts of a complete answer, such as an amount or a condition. */
+  parts: string[];
   /** Only used to look up stored passages, which are then scored like the rest. */
   verses: string[];
 }
@@ -55,22 +62,25 @@ export class LibrarySearchService {
 
     // The plain question is searched while it is being rephrased. This also wakes
     // the databases, which sleep when the site is quiet.
-    const searchFor = async (texts: string[], words: string): Promise<string[][]> =>
+    const searchFor = async (texts: string[], words: string[]): Promise<string[][]> =>
       texts.length === 0
         ? []
-        : this.library.search(await this.embed(texts), [words], PER_LIST);
+        : this.library.search(await this.embed(texts), words, PER_LIST);
     const rewriting = timed("rephrase", this.rewrite(question));
-    const [plain, rephrased, suggested] = await Promise.all([
-      timed("search question", searchFor([question], question)),
+    const [plain, rephrased, byPart, suggested] = await Promise.all([
+      timed("search question", searchFor([question], [question])),
       rewriting.then(({ queries }) =>
-        timed("search rephrased", searchFor(queries, queries.join(" ")))
+        timed("search rephrased", searchFor(queries, [queries.join(" ")]))
       ),
+      rewriting.then(({ parts }) => timed("search parts", this.searchParts(parts, searchFor))),
       rewriting.then(({ verses }) => this.passagesFor(verses)),
     ]);
     const lists = [...plain, ...rephrased, suggested, suggested];
-    const pool = await timed("fetch", this.library.byIds(fuse(lists).slice(0, POOL)));
+    const pool = await timed("fetch", this.library.byIds([
+      ...new Set([...fuse(lists).slice(0, POOL), ...byPart.flatMap((ids) => ids.slice(0, PER_PART * 3))]),
+    ]));
     const ranked = await timed("score", this.rerank(question, pool, suggested));
-    const chosen = withoutRepeats(ranked).slice(0, limit);
+    const chosen = withParts(withoutRepeats(ranked), byPart, limit);
     const passages = await timed("verses", this.addVerses(chosen, limit));
     console.log(`Library search: ${timings.join(", ")}`);
     return passages;
@@ -86,6 +96,16 @@ export class LibrarySearchService {
     if (quick) return quick;
     const second = this.cloudflare.run<T>(model, input, MODEL_TIMEOUT_MS);
     return Promise.race([first.catch(() => second), second.catch(() => first)]);
+  }
+
+  /** One list of passages for each part, the best first. */
+  private async searchParts(
+    parts: string[],
+    searchFor: (texts: string[], words: string[]) => Promise<string[][]>
+  ): Promise<string[][]> {
+    const lists = await searchFor(parts, parts);
+    // The lists by meaning come before those by words, and are missing if embedding failed.
+    return parts.map((_, i) => fuse(lists.filter((_list, n) => n % parts.length === i)));
   }
 
   /** Empty if this fails, which leaves the search by words. */
@@ -110,7 +130,7 @@ export class LibrarySearchService {
   async rewrite(question: string): Promise<Rewrite> {
     try {
       const result = await this.runWithRetry<{ response: unknown }>(REWRITE_MODEL, {
-        max_tokens: 200,
+        max_tokens: 300,
         temperature: 0,
         messages: [
           { role: "system", content: REWRITE_INSTRUCTIONS },
@@ -133,7 +153,7 @@ export class LibrarySearchService {
       );
     } catch (error) {
       console.warn("Could not rephrase the question with Gemini:", reasonFor(error));
-      return { queries: [], verses: [] };
+      return { queries: [], parts: [], verses: [] };
     }
   }
 
@@ -181,15 +201,21 @@ const reasonFor = (error: unknown): string => (error instanceof Error ? error.me
 export function readRewrite(response: string): Rewrite {
   const lines = response.split("\n").map((line) => line.trim()).filter(Boolean);
   const isVerses = (line: string) => /^\W*verses\b/i.test(line);
+  const isPart = (line: string) => /^\W*part\s*:/i.test(line);
   const queries = lines
-    .filter((line) => !isVerses(line))
+    .filter((line) => !isVerses(line) && !isPart(line))
     .map((line) => line.replace(/^[\s\d.*-]+/, "").trim())
     .filter(Boolean)
     .slice(0, 4);
   const verses = [...lines.filter(isVerses).join(" ").matchAll(/(\d{1,3}):(\d{1,3})/g)]
     .map((match) => `${Number(match[1])}:${Number(match[2])}`)
     .slice(0, MAX_SUGGESTED_VERSES);
-  return { queries, verses };
+  const parts = lines
+    .filter(isPart)
+    .map((line) => line.replace(/^\W*part\s*:\s*/i, "").trim())
+    .filter(Boolean)
+    .slice(0, MAX_PARTS);
+  return { queries, parts, verses };
 }
 
 const overlap = (a: string[], b: string[]): number => a.filter((v) => b.includes(v)).length;
@@ -198,6 +224,16 @@ function bestCover(candidates: Passage[], verses: string[]): Passage | undefined
   return candidates
     .filter((c) => overlap(c.verses, verses) > 0)
     .sort((a, b) => overlap(b.verses, verses) - overlap(a.verses, verses))[0];
+}
+
+/** The best passages overall, with room kept for the best of each part. */
+function withParts(ranked: Passage[], byPart: string[][], limit: number): Passage[] {
+  const available = new Set(ranked.map((p) => p.id));
+  const reserved = new Set(
+    byPart.flatMap((ids) => ids.filter((id) => available.has(id)).slice(0, PER_PART))
+  );
+  const others = ranked.filter((p) => !reserved.has(p.id)).slice(0, limit - reserved.size);
+  return ranked.filter((p) => reserved.has(p.id) || others.includes(p));
 }
 
 /** Joins lists of passage ids. Those ranked well by several lists come first. */

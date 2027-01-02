@@ -23,7 +23,7 @@ const SOURCE_TYPES: Record<Metadata["type"], ISource["type"]> = {
   seerah: "Seerah",
 };
 
-const PASSAGES_PER_ANSWER = 10;
+const PASSAGES_PER_ANSWER = 14;
 
 export class QaService {
   private geminiService: GeminiService;
