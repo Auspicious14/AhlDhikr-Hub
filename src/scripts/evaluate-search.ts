@@ -12,7 +12,7 @@ dotenv.config();
 
 const TOP = 10;
 const PARALLEL = 5;
-const TIMED = 9;
+const TIMED = 0;
 
 interface Result {
   label: string;
@@ -64,11 +64,10 @@ async function main(): Promise<void> {
     }));
 
   const searches: [string, (question: string) => Promise<Result[]>][] = [
-    ["current", searchCurrent],
     ["library", searchLibrary],
   ];
   const questions = [...TEST_QUESTIONS, ...FRESH_QUESTIONS];
-  const ranks: Record<string, number[]> = { current: [], library: [] };
+  const ranks: Record<string, number[]> = { library: [] };
 
   for (let i = 0; i < questions.length; i += PARALLEL) {
     const ranked: Record<string, number>[] = questions.slice(i, i + PARALLEL).map(() => ({}));
