@@ -2,6 +2,7 @@ import { Passage, toMetadata } from "../library/passage";
 import { Metadata } from "../models/types";
 import { LibraryRepository } from "../repositories/library.repository";
 import { CloudflareService } from "./cloudflare.service";
+import { GeminiService } from "./gemini.service";
 
 const PER_LIST = 30;
 const POOL = 60;
@@ -31,7 +32,9 @@ interface Rewrite {
 
 /**
  * Finds the passages that answer a question: rephrases it, searches by meaning
- * and by words, then scores the results against the question.
+ * and by words, then scores the results against the question. Cloudflare's free
+ * daily allowance can run out, so without it the search goes on by words alone,
+ * with Gemini rephrasing the question.
  */
 export class LibrarySearchService {
   private library = new LibraryRepository();
@@ -55,7 +58,7 @@ export class LibrarySearchService {
     const searchFor = async (texts: string[], words: string): Promise<string[][]> =>
       texts.length === 0
         ? []
-        : this.library.search(await this.cloudflare.embedTexts(texts), [words], PER_LIST);
+        : this.library.search(await this.embed(texts), [words], PER_LIST);
     const rewriting = timed("rephrase", this.rewrite(question));
     const [plain, rephrased, suggested] = await Promise.all([
       timed("search question", searchFor([question], question)),
@@ -85,6 +88,16 @@ export class LibrarySearchService {
     return Promise.race([first.catch(() => second), second.catch(() => first)]);
   }
 
+  /** Empty if this fails, which leaves the search by words. */
+  private async embed(texts: string[]): Promise<number[][]> {
+    try {
+      return await this.cloudflare.embedTexts(texts);
+    } catch (error) {
+      console.warn("Could not embed the question:", reasonFor(error));
+      return [];
+    }
+  }
+
   /** The Quran passage covering each verse, in the order given. */
   private async passagesFor(verses: string[]): Promise<string[]> {
     if (verses.length === 0) return [];
@@ -106,7 +119,20 @@ export class LibrarySearchService {
       });
       return readRewrite(String(result.response));
     } catch (error) {
-      console.warn("Could not rephrase the question:", error);
+      console.warn("Could not rephrase the question with Cloudflare:", reasonFor(error));
+    }
+    try {
+      const prompt = `${REWRITE_INSTRUCTIONS}\n\nQuestion: ${question.slice(0, 1000)}`;
+      return readRewrite(
+        await Promise.race([
+          new GeminiService().generateAnswer(prompt),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("timed out")), MODEL_TIMEOUT_MS)
+          ),
+        ])
+      );
+    } catch (error) {
+      console.warn("Could not rephrase the question with Gemini:", reasonFor(error));
       return { queries: [], verses: [] };
     }
   }
@@ -128,7 +154,7 @@ export class LibrarySearchService {
       const byId = new Map(pool.map((p) => [p.id, p]));
       return fuse([scored, scored, searched, suggested]).map((id) => byId.get(id)!);
     } catch (error) {
-      console.warn("Could not score the results:", error);
+      console.warn("Could not score the results:", reasonFor(error));
       return pool;
     }
   }
@@ -149,6 +175,8 @@ export class LibrarySearchService {
     return [...chosen.slice(0, limit - unique.length), ...unique];
   }
 }
+
+const reasonFor = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 export function readRewrite(response: string): Rewrite {
   const lines = response.split("\n").map((line) => line.trim()).filter(Boolean);
