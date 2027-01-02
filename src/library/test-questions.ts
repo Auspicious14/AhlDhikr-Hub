@@ -35,6 +35,7 @@ export const TEST_QUESTIONS: TestQuestion[] = [
   { question: "What breaks the fast in Ramadan?", verses: "2:187" },
   { question: "Who is allowed not to fast in Ramadan?", verses: "2:184-185" },
   { question: "Who can receive zakat?", verses: "9:60" },
+  { question: "Who must pay zakat?", verses: "9:103", words: /less than five|five (awaq|awsuq|wasq|uqiya|camels)/i },
   { question: "Is Hajj compulsory for every Muslim?", verses: "3:97" },
   { question: "Can I pray sitting down if I am sick?", words: /(stand)[^]{0,120}(sitting|sit)[^]{0,120}(side|lying)/i },
   { question: "Can travellers shorten their prayers?", verses: "4:101" },
