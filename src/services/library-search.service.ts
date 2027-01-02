@@ -9,6 +9,8 @@ const MAX_TAFSIR_PER_SECTION = 2;
 const SECTIONS_TO_EXPAND = 2;
 
 const REWRITE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const REWRITE_RETRY_MS = 2000;
+const REWRITE_TIMEOUT_MS = 5000;
 const RERANK_MODEL = "@cf/baai/bge-reranker-base";
 
 const REWRITE_INSTRUCTIONS =
@@ -30,32 +32,58 @@ export class LibrarySearchService {
   }
 
   async findPassages(question: string, limit: number): Promise<Passage[]> {
-    const queries = [question, ...(await this.rewrite(question))];
-    const embeddings = await this.cloudflare.embedTexts(queries);
+    const timings: string[] = [];
+    const timed = async <T>(step: string, work: Promise<T>): Promise<T> => {
+      const startedAt = Date.now();
+      const result = await work;
+      timings.push(`${step} ${Date.now() - startedAt} ms`);
+      return result;
+    };
 
-    const lists = await Promise.all([
-      ...embeddings.map((embedding) => this.library.byMeaning(embedding, PER_LIST)),
-      this.library.byWords([question], PER_LIST),
-      this.library.byWords(queries.slice(1), PER_LIST),
-    ]);
-
-    const pool = fuse(lists).slice(0, POOL);
-    const ranked = await this.rerank(question, pool);
+    const rephrased = await timed("rephrase", this.rewrite(question));
+    const embeddings = await timed(
+      "embed",
+      this.cloudflare.embedTexts([question, ...rephrased])
+    );
+    const lists = await timed(
+      "search",
+      this.library.search(embeddings, [question, rephrased.join(" ")], PER_LIST)
+    );
+    const pool = await timed("fetch", this.library.byIds(fuse(lists).slice(0, POOL)));
+    const ranked = await timed("score", this.rerank(question, pool));
     const chosen = withoutRepeats(ranked).slice(0, limit);
-    return this.addVerses(chosen, limit);
+    const passages = await timed("verses", this.addVerses(chosen, limit));
+    console.log(`Library search: ${timings.join(", ")}`);
+    return passages;
   }
 
   /** Search still works with the question alone if this fails. */
   async rewrite(question: string): Promise<string[]> {
     try {
-      const result = await this.cloudflare.run<{ response: unknown }>(REWRITE_MODEL, {
-        max_tokens: 200,
-        temperature: 0,
-        messages: [
-          { role: "system", content: REWRITE_INSTRUCTIONS },
-          { role: "user", content: question.slice(0, 1000) },
-        ],
-      });
+      const ask = () =>
+        this.cloudflare.run<{ response: unknown }>(
+          REWRITE_MODEL,
+          {
+            max_tokens: 200,
+            temperature: 0,
+            messages: [
+              { role: "system", content: REWRITE_INSTRUCTIONS },
+              { role: "user", content: question.slice(0, 1000) },
+            ],
+          },
+          REWRITE_TIMEOUT_MS
+        );
+      // One request in five takes many times longer, so a second one then races it.
+      const first = ask();
+      const quick = await Promise.race([
+        first.catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), REWRITE_RETRY_MS)),
+      ]);
+      let result = quick;
+      if (!result) {
+        const second = ask();
+        result = await Promise.race([first.catch(() => second), second.catch(() => first)]);
+      }
       return String(result.response)
         .split("\n")
         .map((line) => line.replace(/^[\s\d.*-]+/, "").trim())
@@ -79,8 +107,10 @@ export class LibrarySearchService {
         }
       );
       // The reranker is small, so its order is combined with the search order.
-      const scored = [...result.response].sort((a, b) => b.score - a.score).map((r) => pool[r.id]);
-      return fuse([scored, scored, pool]);
+      const scored = [...result.response].sort((a, b) => b.score - a.score).map((r) => pool[r.id].id);
+      const searched = pool.map((p) => p.id);
+      const byId = new Map(pool.map((p) => [p.id, p]));
+      return fuse([scored, scored, searched]).map((id) => byId.get(id)!);
     } catch (error) {
       console.warn("Could not score the results:", error);
       return pool;
@@ -112,17 +142,13 @@ function bestCover(candidates: Passage[], verses: string[]): Passage | undefined
     .sort((a, b) => overlap(b.verses, verses) - overlap(a.verses, verses))[0];
 }
 
-/** Passages ranked well by several lists come first. */
-function fuse(lists: Passage[][]): Passage[] {
-  const scores = new Map<string, { passage: Passage; score: number }>();
+/** Joins lists of passage ids. Those ranked well by several lists come first. */
+function fuse(lists: string[][]): string[] {
+  const scores = new Map<string, number>();
   for (const list of lists) {
-    list.forEach((passage, rank) => {
-      const entry = scores.get(passage.id) || { passage, score: 0 };
-      entry.score += 1 / (60 + rank);
-      scores.set(passage.id, entry);
-    });
+    list.forEach((id, rank) => scores.set(id, (scores.get(id) || 0) + 1 / (60 + rank)));
   }
-  return [...scores.values()].sort((a, b) => b.score - a.score).map((entry) => entry.passage);
+  return [...scores].sort((a, b) => b[1] - a[1]).map(([id]) => id);
 }
 
 /** Drops overlapping verse groups, repeated hadiths and extra tafsir parts. */

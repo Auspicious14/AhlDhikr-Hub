@@ -12,6 +12,7 @@ dotenv.config();
 
 const TOP = 10;
 const PARALLEL = 5;
+const TIMED = 9;
 
 interface Result {
   label: string;
@@ -67,16 +68,13 @@ async function main(): Promise<void> {
     ["library", searchLibrary],
   ];
   const ranks: Record<string, number[]> = { current: [], library: [] };
-  const libraryTimes: number[] = [];
 
   for (let i = 0; i < TEST_QUESTIONS.length; i += PARALLEL) {
     const lines = await Promise.all(
       TEST_QUESTIONS.slice(i, i + PARALLEL).map(async (test) => {
         let output = `\n${test.question}`;
         for (const [name, search] of searches) {
-          const startedAt = Date.now();
           const results = await search(test.question);
-          if (name === "library") libraryTimes.push(Date.now() - startedAt);
           const rank = rankOfAnswer(test, results);
           ranks[name].push(rank);
           const top = results.slice(0, 5).map((r) => r.label).join("; ");
@@ -93,8 +91,16 @@ async function main(): Promise<void> {
     const within = (n: number) => list.filter((r) => r > 0 && r <= n).length;
     console.log(`  ${name}: ${within(TOP)} / ${within(3)} / ${within(1)}`);
   }
-  libraryTimes.sort((a, b) => a - b);
-  console.log(`Library search time, middle value: ${libraryTimes[Math.floor(libraryTimes.length / 2)]} ms`);
+
+  // Timed one at a time, as a visitor would ask.
+  const times: number[] = [];
+  for (const { question } of TEST_QUESTIONS.slice(0, TIMED)) {
+    const startedAt = Date.now();
+    await library.findPassages(question, TOP);
+    times.push(Date.now() - startedAt);
+  }
+  times.sort((a, b) => a - b);
+  console.log(`Library search time, middle value: ${times[Math.floor(TIMED / 2)]} ms`);
   process.exit(0);
 }
 
